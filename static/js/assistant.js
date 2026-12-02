@@ -1,12 +1,12 @@
 (() => {
   const panel = document.getElementById('laPanel');
-  const fab = document.getElementById('laFab');
+  const trigger = document.getElementById('laFab');
   const close = document.getElementById('laClose');
   const form = document.getElementById('laForm');
   const input = document.getElementById('laInput');
   const messages = document.getElementById('laMessages');
   const send = document.getElementById('laSend');
-  if (!panel || !fab || !form || !input || !messages || !send) return;
+  if (!panel || !trigger || !form || !input || !messages || !send) return;
 
   const history = [];
   const addMessage = (text, role) => {
@@ -19,10 +19,15 @@
   };
   const toggle = (opened) => {
     panel.hidden = !opened;
-    fab.setAttribute('aria-expanded', String(opened));
+    trigger.setAttribute('aria-expanded', String(opened));
     if (opened) setTimeout(() => input.focus(), 80);
   };
-  fab.addEventListener('click', () => toggle(panel.hidden));
+  trigger.addEventListener('click', () => toggle(panel.hidden));
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !panel.hidden) toggle(false); });
+  document.addEventListener('pointerdown', (event) => {
+    if (panel.hidden) return;
+    if (!panel.contains(event.target) && !trigger.contains(event.target)) toggle(false);
+  });
   close?.addEventListener('click', () => toggle(false));
 
   form.addEventListener('submit', async (event) => {

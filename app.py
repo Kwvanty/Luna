@@ -28,6 +28,22 @@ app.config["MAX_CONTENT_LENGTH"] = config.MAX_BLOB + 1024
 app.json.ensure_ascii = False
 storage.init()
 print(f"[LUNA STORAGE] SQLite database: {config.DB_PATH}", flush=True)
+
+
+def sync_configured_owner():
+    """Assign owner privileges only to a server-configured account UID."""
+    uid = config.ADMIN_UID
+    if not re.fullmatch(r"u[a-f0-9]{20}", uid):
+        return
+    exists = storage.conn().execute("SELECT 1 FROM accounts WHERE uid=?", (uid,)).fetchone()
+    if exists:
+        current = rules.owner_uid()
+        if current != uid:
+            storage.put("meta/owner", {"uid": uid})
+            print("[LUNA OWNER] Owner UID loaded from LUNA_ADMIN_UID.", flush=True)
+
+
+sync_configured_owner()
 telegram_bot.setup_webhook()
 
 USER_RE = re.compile(r"^[a-z0-9_.]{3,24}$")
@@ -97,6 +113,17 @@ def body():
     return d
 
 
+# ---------------- мониторинг хранилища ----------------
+@app.get("/healthz")
+def healthz():
+    try:
+        check = storage.conn().execute("PRAGMA quick_check(1)").fetchone()[0]
+        ok = check == "ok"
+        return jsonify({"ok": ok, "database": check, "persistent_storage": bool(config.DATA_PERSISTENT)}), (200 if ok else 503)
+    except Exception:
+        return jsonify({"ok": False, "database": "unavailable", "persistent_storage": bool(config.DATA_PERSISTENT)}), 503
+
+
 # ---------------- страница ----------------
 @app.get("/")
 def index():
@@ -164,6 +191,13 @@ def normalize_phone(value):
     if not 7 <= len(digits) <= 15:
         return None
     return digits
+
+
+def normalize_telegram_username(value):
+    value = str(value or "").strip().lstrip("@").strip()
+    if not value:
+        return ""
+    return value if TELEGRAM_USERNAME_RE.fullmatch(value) else None
 
 
 def find_account(identifier):
@@ -273,6 +307,7 @@ def auth_register():
     uid = str(d.get("uid", ""))
     email = normalize_email(d.get("email"))
     phone = normalize_phone(d.get("phone"))
+    telegram_username = normalize_telegram_username(d.get("telegram_username"))
     if not re.fullmatch(r"u[a-f0-9]{20}", uid):
         return err("Не удалось создать идентификатор аккаунта. Обновите страницу и попробуйте ещё раз")
     if not USER_RE.match(un):
@@ -283,11 +318,8 @@ def auth_register():
         return err("Проверьте адрес Gmail или другой почты")
     if phone is None:
         return err("Проверьте номер телефона в международном формате")
-    if un == config.ADMIN_USERNAME:
-        if rules.owner_uid():
-            return err("Имя владельца уже занято")
-        if not config.ADMIN_SETUP_CODE or not security.same(str(d.get("admin_setup_code", "")), config.ADMIN_SETUP_CODE):
-            return err("Для регистрации имени владельца нужен ADMIN_SETUP_CODE из приватных настроек Render")
+    if telegram_username is None:
+        return err("Проверьте Telegram username (от 5 до 32 символов)")
     try:
         sign_pub = security.clean_jwk(d.get("sign_pub"))
         pub = security.clean_jwk(d.get("pub"))
@@ -307,8 +339,8 @@ def auth_register():
     stored_email = email or f"no-email-{uid}@accounts.luna.invalid"
     try:
         c.execute(
-            "INSERT INTO accounts(uid,email,username,auth_hash,auth_salt,sign_pub,vault,created,telegram_id,phone,auth_identity) VALUES(?,?,?,?,?,?,?,?,NULL,?,?)",
-            (uid, stored_email, un, security.auth_hash(auth, salt), salt, json.dumps(sign_pub), json.dumps(vault), storage.now(), phone or None, uid))
+            "INSERT INTO accounts(uid,email,username,auth_hash,auth_salt,sign_pub,vault,created,telegram_id,phone,auth_identity,telegram_username) VALUES(?,?,?,?,?,?,?,?,NULL,?,?,?)",
+            (uid, stored_email, un, security.auth_hash(auth, salt), salt, json.dumps(sign_pub), json.dumps(vault), storage.now(), phone or None, uid, telegram_username or None))
     except Exception as exc:
         print(f"[LUNA AUTH] account insert failed: {type(exc).__name__}", flush=True)
         return err("Не удалось создать аккаунт: ник, почта или номер уже используются")
@@ -318,8 +350,6 @@ def auth_register():
                                  "pub": pub, "kid": kid, "pubs": {kid: pub}, "v": 4})
     storage.put("priv/" + uid, {"vault": vault, "stars": 0, "got": [], "close": [], "set": {}})
     storage.put("names/" + un, {"uid": uid})
-    if un == config.ADMIN_USERNAME and not rules.owner_uid():
-        storage.put("meta/owner", {"uid": uid})
     storage.audit("регистрация по нику и паролю", g.ip, uid)
     return jsonify({"uid": uid, "auth_identity": uid})
 
@@ -403,31 +433,42 @@ def auth_forgot_reset():
 @app.post("/api/account/identifiers")
 def account_identifiers():
     d = body()
-    acc = storage.conn().execute("SELECT email,phone,telegram_id,uid FROM accounts WHERE uid=?", (g.uid,)).fetchone()
+    acc = storage.conn().execute(
+        "SELECT email,phone,telegram_id,telegram_username,uid FROM accounts WHERE uid=?", (g.uid,)
+    ).fetchone()
     if not acc:
         return err("Аккаунт не найден", 404)
     if d.get("action", "get") == "get":
         email = acc["email"] or ""
         if email.endswith("@accounts.luna.invalid") or email.endswith("@telegram.local"):
             email = ""
-        return jsonify({"email": email, "phone": acc["phone"] or "", "telegram_linked": bool(acc["telegram_id"])})
+        return jsonify({"uid": acc["uid"], "email": email, "phone": acc["phone"] or "",
+                        "telegram_username": acc["telegram_username"] or "",
+                        "telegram_linked": bool(acc["telegram_id"])})
     email = normalize_email(d.get("email"))
     phone = normalize_phone(d.get("phone"))
+    telegram_username = normalize_telegram_username(d.get("telegram_username"))
     if email is None:
         return err("Проверьте адрес почты")
     if phone is None:
         return err("Проверьте номер телефона")
+    if telegram_username is None:
+        return err("Проверьте Telegram username (от 5 до 32 символов)")
     if email and storage.conn().execute("SELECT 1 FROM accounts WHERE lower(email)=? AND uid!=?", (email, g.uid)).fetchone():
         return err("Эта почта уже привязана к другому аккаунту")
     if phone and storage.conn().execute("SELECT 1 FROM accounts WHERE phone=? AND uid!=?", (phone, g.uid)).fetchone():
         return err("Этот номер уже привязан к другому аккаунту")
     stored_email = email or f"no-email-{g.uid}@accounts.luna.invalid"
     try:
-        storage.conn().execute("UPDATE accounts SET email=?,phone=? WHERE uid=?", (stored_email, phone or None, g.uid))
+        storage.conn().execute(
+            "UPDATE accounts SET email=?,phone=?,telegram_username=? WHERE uid=?",
+            (stored_email, phone or None, telegram_username or None, g.uid)
+        )
     except Exception:
         return err("Не удалось сохранить контакты")
     storage.audit("обновлены login-идентификаторы", g.ip, g.uid)
-    return jsonify({"ok": True, "email": email or "", "phone": phone or "", "telegram_linked": bool(acc["telegram_id"])})
+    return jsonify({"ok": True, "uid": g.uid, "email": email or "", "phone": phone or "",
+                    "telegram_username": telegram_username or "", "telegram_linked": bool(acc["telegram_id"])})
 
 
 @app.post("/api/account/telegram-link")
@@ -435,9 +476,10 @@ def account_telegram_link():
     d = body()
     if not config.BOT_ENABLED or not config.BOT_USERNAME:
         return err("Бот не настроен. Проверьте BOT_TOKEN и BOT_USERNAME", 503)
-    username = str(d.get("telegram_username", "")).strip().lstrip("@")
-    if not TELEGRAM_USERNAME_RE.fullmatch(username):
-        return err("Введите Telegram username, например LunaUser123")
+    account = storage.conn().execute("SELECT telegram_username FROM accounts WHERE uid=?", (g.uid,)).fetchone()
+    username = normalize_telegram_username(d.get("telegram_username") or (account["telegram_username"] if account else ""))
+    if not username:
+        return err("Сначала укажите и сохраните Telegram username в данных аккаунта")
     if security.hit("telegram-recovery-link:" + g.uid, 5, 3600):
         return err("Слишком много попыток. Попробуйте позже", 429)
     token = secrets.token_urlsafe(24)
@@ -501,6 +543,14 @@ def auth_password():
     vault, auth = d.get("vault"), str(d.get("auth", ""))
     if not isinstance(vault, dict) or len(auth) < 20:
         return err("Повреждённые данные")
+    account = storage.conn().execute("SELECT auth_hash,auth_salt FROM accounts WHERE uid=?", (g.uid,)).fetchone()
+    if not account:
+        return err("Аккаунт не найден", 404)
+    current_auth = str(d.get("current_auth", ""))
+    if len(current_auth) < 20 or not security.same(
+        account["auth_hash"], security.auth_hash(current_auth, account["auth_salt"])
+    ):
+        return err("Текущий пароль не подтверждён", 401)
     salt = secrets.token_hex(16)
     storage.conn().execute("UPDATE accounts SET auth_hash=?,auth_salt=?,vault=? WHERE uid=?",
                            (security.auth_hash(auth, salt), salt, json.dumps(vault), g.uid))
@@ -585,8 +635,8 @@ def write(p, new, op):
         un = str(new.get("user", "")).lower()
         acc = storage.conn().execute("SELECT username FROM accounts WHERE uid=?", (g.uid,)).fetchone()
         if acc and un and un != acc["username"]:
-            if not USER_RE.match(un) or un == config.ADMIN_USERNAME:
-                return err("Это имя нельзя занять")
+            if not USER_RE.match(un):
+                return err("Ник Luna: латиница, цифры, «_» и «.», от 3 до 24 символов")
             try:
                 storage.conn().execute("UPDATE accounts SET username=? WHERE uid=?", (un, g.uid))
             except Exception:

@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS accounts(
   uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT UNIQUE NOT NULL,
   auth_hash TEXT NOT NULL, auth_salt TEXT NOT NULL, sign_pub TEXT NOT NULL, vault TEXT NOT NULL,
   created INTEGER NOT NULL, fails INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
-  telegram_id TEXT, phone TEXT, auth_identity TEXT);
+  telegram_id TEXT, phone TEXT, auth_identity TEXT, telegram_username TEXT);
 CREATE TABLE IF NOT EXISTS codes(email TEXT NOT NULL, purpose TEXT NOT NULL, hash TEXT NOT NULL,
   expires INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(email,purpose));
 CREATE TABLE IF NOT EXISTS telegram_links(
@@ -47,8 +47,13 @@ CREATE TABLE IF NOT EXISTS audit(t INTEGER NOT NULL, ip TEXT, uid TEXT, event TE
 def conn():
     c = getattr(_local, "c", None)
     if c is None:
-        c = sqlite3.connect(config.DB_PATH, timeout=10, isolation_level=None, check_same_thread=False)
+        c = sqlite3.connect(config.DB_PATH, timeout=20, isolation_level=None, check_same_thread=False)
         c.row_factory = sqlite3.Row
+        c.execute("PRAGMA busy_timeout=20000")
+        c.execute("PRAGMA foreign_keys=ON")
+        c.execute("PRAGMA synchronous=FULL")
+        c.execute("PRAGMA temp_store=MEMORY")
+        c.execute("PRAGMA wal_autocheckpoint=1000")
         _local.c = c
     return c
 
@@ -64,7 +69,10 @@ def init():
         c.execute("ALTER TABLE accounts ADD COLUMN phone TEXT")
     if "auth_identity" not in columns:
         c.execute("ALTER TABLE accounts ADD COLUMN auth_identity TEXT")
+    if "telegram_username" not in columns:
+        c.execute("ALTER TABLE accounts ADD COLUMN telegram_username TEXT")
     c.execute("UPDATE accounts SET auth_identity=COALESCE(NULLIF(telegram_id,''),uid) WHERE auth_identity IS NULL OR auth_identity=''")
+    c.execute("CREATE INDEX IF NOT EXISTS accounts_email_lower_idx ON accounts(lower(email))")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_telegram_id_uq "
               "ON accounts(telegram_id) WHERE telegram_id IS NOT NULL")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_phone_uq "

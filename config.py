@@ -50,8 +50,8 @@ def setting(name, default=""):
 
 
 # Render's ordinary filesystem is ephemeral. A Persistent Disk must be mounted
-# at LUNA_DATA (normally /var/data). Never let a missing/unwritable disk prevent
-# the whole web service from booting: use a clearly-marked temporary fallback.
+# at LUNA_DATA (normally /var/data). In production, fail fast when it is absent:
+# quietly writing accounts to an ephemeral filesystem would create data loss.
 _ON_RENDER = any(os.environ.get(name) for name in ("RENDER", "RENDER_SERVICE_ID", "RENDER_EXTERNAL_URL"))
 _DEFAULT_DATA_DIR = Path("/var/data") if _ON_RENDER else BASE / "data"
 _REQUESTED_DATA_DIR = Path(os.environ.get("LUNA_DATA") or _DEFAULT_DATA_DIR).expanduser()
@@ -72,41 +72,44 @@ def _is_on_separate_mount(path: Path) -> bool:
 
 
 def _prepare_data_dir() -> tuple[Path, bool]:
+    requested = _REQUESTED_DATA_DIR
+    allow_ephemeral = os.environ.get("LUNA_ALLOW_EPHEMERAL_DATA", "0") == "1"
     try:
-        requested = _REQUESTED_DATA_DIR
         requested.mkdir(parents=True, exist_ok=True)
         (requested / "blobs").mkdir(parents=True, exist_ok=True)
         if _ON_RENDER:
             persistent = _is_on_separate_mount(requested)
+            if not persistent and not allow_ephemeral:
+                raise RuntimeError(
+                    f"Luna storage path {requested} is not a mounted Render Persistent Disk. "
+                    "Attach a disk at this path (recommended: /var/data) and set LUNA_DATA=/var/data. "
+                    "For a temporary test only, set LUNA_ALLOW_EPHEMERAL_DATA=1; accounts and uploads "
+                    "may be lost when the instance restarts."
+                )
             if not persistent:
                 print(
-                    f"[LUNA STORAGE] WARNING: {requested} is writable but is not detected as a mounted Persistent Disk. "
-                    "The app can run, but local files may be lost on restart/deploy. Attach a Render disk at this path "
-                    "or migrate storage to a managed database and persistent file storage.",
-                    flush=True,
+                    f"[LUNA STORAGE] WARNING: explicitly using ephemeral storage at {requested}; "
+                    "accounts and uploads can be lost on restart.", flush=True
                 )
             return requested, persistent
         return requested, True
     except OSError as exc:
-        if not _ON_RENDER:
-            raise
+        if not _ON_RENDER or not allow_ephemeral:
+            raise RuntimeError(
+                f"Luna cannot access its data directory {requested}: {exc}. "
+                "Check the Persistent Disk mount path and permissions."
+            ) from exc
         fallback = Path("/tmp/luna-data")
         try:
             fallback.mkdir(parents=True, exist_ok=True)
             (fallback / "blobs").mkdir(parents=True, exist_ok=True)
         except OSError as fallback_exc:
             raise RuntimeError(
-                f"Luna cannot create its data directory ({exc}) or temporary fallback ({fallback_exc}). "
-                "Check LUNA_DATA and the Render disk mount permissions."
+                f"Luna cannot create its data directory ({exc}) or temporary fallback ({fallback_exc})."
             ) from fallback_exc
         print(
-            f"[LUNA STORAGE] ERROR: cannot access configured data directory {_REQUESTED_DATA_DIR}: {exc}",
-            flush=True,
-        )
-        print(
-            f"[LUNA STORAGE] WARNING: using temporary fallback {fallback}. DATABASE AND UPLOADS MAY BE LOST "
-            "WHEN THE INSTANCE RESTARTS. Attach a Persistent Disk at /var/data and set LUNA_DATA=/var/data.",
-            flush=True,
+            f"[LUNA STORAGE] WARNING: explicitly using temporary fallback {fallback}; "
+            "DATABASE AND UPLOADS MAY BE LOST WHEN THE INSTANCE RESTARTS.", flush=True
         )
         return fallback, False
 
@@ -137,9 +140,7 @@ HOST = os.environ.get("LUNA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LUNA_PORT", "5000"))
 TRUST_PROXY = os.environ.get("LUNA_TRUST_PROXY", "0") == "1"
 
-ADMIN_USERNAME = os.environ.get("LUNA_ADMIN_USERNAME", "backmounta").lower()
-ADMIN_TELEGRAM_USERNAME = setting("ADMIN_TELEGRAM_USERNAME").lstrip("@").casefold()  # legacy; no longer used for login
-ADMIN_SETUP_CODE = setting("ADMIN_SETUP_CODE")
+ADMIN_UID = os.environ.get("LUNA_ADMIN_UID", "").strip()
 BOT_LINK_URL = "https://t.me/Luna_2Code_bot"
 BOT_TOKEN = setting("BOT_TOKEN") or setting("TELEGRAM_BOT_TOKEN")
 BOT_USERNAME = setting("BOT_USERNAME").lstrip("@").strip()

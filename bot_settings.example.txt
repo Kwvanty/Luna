@@ -10,10 +10,6 @@ PUBLIC_URL=
 # Telegram webhook secret: use letters, digits, underscore and hyphen only
 WEBHOOK_SECRET=replace-with-a-private-random-secret
 
-# One-time secret required to create the reserved @backmounta owner account.
-# Set a long random value in Render Secret Files / Environment; do not publish it.
-ADMIN_SETUP_CODE=
-
 # Verification code lifetime in seconds (120-1800)
 CODE_TTL_SECONDS=600
 # One-time Telegram deep-link lifetime in seconds (300-3600)

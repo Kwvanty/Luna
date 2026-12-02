@@ -18,6 +18,7 @@
     <div class="sh">
       <button class="ib rp" id="burg" aria-label="Меню"></button>
       <label class="srch"><span id="sIc"></span><input id="q" type="search" placeholder="Поиск чатов и людей" autocomplete="off" aria-label="Поиск"></label>
+      {% if bot_widget_enabled %}<button class="la-top-btn" id="laFab" type="button" aria-label="Открыть справку Луны" aria-expanded="false" title="Справка Луны">🌙</button>{% endif %}
     </div>
     <div id="mbar"></div>
     <div id="stories"></div>
@@ -52,7 +53,6 @@
 <div class="toast" id="toast" role="status"></div>
 {% if bot_widget_enabled %}
 <div class="luna-assistant" id="lunaAssistant">
-  <button class="la-fab" id="laFab" type="button" aria-label="Открыть справку Луны" aria-expanded="false">🌙</button>
   <section class="la-panel" id="laPanel" aria-label="Справка Луны" hidden>
     <header class="la-head">
       <span class="la-avatar">🌙</span>
