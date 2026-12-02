@@ -11,7 +11,7 @@ PUBLIC_URL=https://lunamessenger.onrender.com
 WEBHOOK_SECRET=replace-with-a-private-random-secret
 
 # Numeric Telegram ID of the owner allowed to register as @backmounta
-ADMIN_TELEGRAM_ID=5968517755
+ADMIN_TELEGRAM_ID=@Backmounta
 
 # Verification code lifetime in seconds (120-1800)
 CODE_TTL_SECONDS=600
