@@ -1,0 +1,21 @@
+# Luna Telegram bot settings. Keep this file private; it is excluded from Git.
+# Render: upload as a Secret File named bot_settings.txt.
+
+# Telegram BotFather token and public bot username (without @)
+BOT_TOKEN=9180583680:AAHBKcrokjGqOIJaVH-NMKs-OoIitzG-Wyc
+BOT_USERNAME=Luna_2Code_bot
+
+# Public Render URL without a trailing slash, e.g. https://luna-example.onrender.com
+PUBLIC_URL=https://lunamessenger.onrender.com
+# Telegram webhook secret: use letters, digits, underscore and hyphen only
+WEBHOOK_SECRET=replace-with-a-private-random-secret
+
+# Numeric Telegram ID of the owner allowed to register as @backmounta
+ADMIN_TELEGRAM_ID=5968517755
+
+# Verification code lifetime in seconds (120-1800)
+CODE_TTL_SECONDS=600
+
+# Local FAQ helper on the website (no AI service or API key is used)
+BOT_NAME=Луна
+BOT_WIDGET_ENABLED=1
