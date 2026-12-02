@@ -26,13 +26,13 @@ CREATE TABLE IF NOT EXISTS accounts(
   uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT UNIQUE NOT NULL,
   auth_hash TEXT NOT NULL, auth_salt TEXT NOT NULL, sign_pub TEXT NOT NULL, vault TEXT NOT NULL,
   created INTEGER NOT NULL, fails INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
-  telegram_id TEXT);
+  telegram_id TEXT, phone TEXT, auth_identity TEXT);
 CREATE TABLE IF NOT EXISTS codes(email TEXT NOT NULL, purpose TEXT NOT NULL, hash TEXT NOT NULL,
   expires INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(email,purpose));
 CREATE TABLE IF NOT EXISTS telegram_links(
   token_hash TEXT PRIMARY KEY, expected_username TEXT NOT NULL, purpose TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending', telegram_id TEXT, actual_username TEXT,
-  created INTEGER NOT NULL, expires INTEGER NOT NULL);
+  account_uid TEXT, created INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS telegram_links_expiry ON telegram_links(expires);
 CREATE TABLE IF NOT EXISTS nonces(nonce TEXT PRIMARY KEY, t INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hits(key TEXT NOT NULL, t INTEGER NOT NULL);
@@ -60,9 +60,18 @@ def init():
     columns = {row[1] for row in c.execute("PRAGMA table_info(accounts)").fetchall()}
     if "telegram_id" not in columns:
         c.execute("ALTER TABLE accounts ADD COLUMN telegram_id TEXT")
+    if "phone" not in columns:
+        c.execute("ALTER TABLE accounts ADD COLUMN phone TEXT")
+    if "auth_identity" not in columns:
+        c.execute("ALTER TABLE accounts ADD COLUMN auth_identity TEXT")
+    c.execute("UPDATE accounts SET auth_identity=COALESCE(NULLIF(telegram_id,''),uid) WHERE auth_identity IS NULL OR auth_identity=''")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_telegram_id_uq "
               "ON accounts(telegram_id) WHERE telegram_id IS NOT NULL")
-    # The table is also created by SCHEMA on upgraded installations.
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_phone_uq "
+              "ON accounts(phone) WHERE phone IS NOT NULL AND phone!=''")
+    link_columns = {row[1] for row in c.execute("PRAGMA table_info(telegram_links)").fetchall()}
+    if "account_uid" not in link_columns:
+        c.execute("ALTER TABLE telegram_links ADD COLUMN account_uid TEXT")
     c.execute("CREATE INDEX IF NOT EXISTS telegram_links_expiry ON telegram_links(expires)")
 
 

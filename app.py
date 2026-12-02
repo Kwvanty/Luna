@@ -33,7 +33,10 @@ telegram_bot.setup_webhook()
 USER_RE = re.compile(r"^[a-z0-9_.]{3,24}$")
 PRESENCE = {}           # uid -> {"t":..., "typing":...}; только в памяти
 PRES_LOCK = threading.Lock()
-OPEN = {"/api/auth/start", "/api/auth/link-status", "/api/auth/resend", "/api/auth/register", "/api/auth/login", "/api/auth/check-name", "/api/bot/ask"}
+OPEN = {
+    "/api/auth/register", "/api/auth/login-info", "/api/auth/login",
+    "/api/auth/forgot-start", "/api/auth/forgot-reset", "/api/bot/ask"
+}
 
 
 def sri(path):
@@ -97,18 +100,27 @@ def body():
 # ---------------- страница ----------------
 @app.get("/")
 def index():
+    css_integrity = sri("css/style.css")
+    js_integrity = sri("js/app.js")
+    assistant_integrity = sri("js/assistant.js")
     return render_template(
         "index.html",
-        css_sri=sri("css/style.css"),
-        js_sri=sri("js/app.js"),
-        assistant_sri=sri("js/assistant.js"),
+        css_sri=css_integrity,
+        js_sri=js_integrity,
+        assistant_sri=assistant_integrity,
+        # Hash-based URL parameters force browsers/CDNs to fetch changed assets.
+        css_version=hashlib.sha256((config.BASE / "static/css/style.css").read_bytes()).hexdigest()[:12],
+        js_version=hashlib.sha256((config.BASE / "static/js/app.js").read_bytes()).hexdigest()[:12],
+        assistant_version=hashlib.sha256((config.BASE / "static/js/assistant.js").read_bytes()).hexdigest()[:12],
         bot_name=config.BOT_NAME,
         bot_widget_enabled=config.BOT_WIDGET_ENABLED,
     )
 
 
-# ---------------- Telegram: привязка по @username, вход и регистрация ----------------
+# ---------------- Аккаунты: ник / email / телефон + пароль ----------------
 TELEGRAM_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{5,32}$")
+EMAIL_RE = re.compile(r"^[^\s@]{1,64}@[^\s@.]+(?:\.[^\s@.]+)+$")
+PHONE_RE = re.compile(r"^\+?[0-9][0-9\s().-]{5,22}$")
 
 
 def telegram_code_key(telegram_id):
@@ -133,6 +145,51 @@ def get_telegram_link(token, purpose=None, verified=False):
     if verified and row["status"] != "verified":
         return None
     return row
+
+
+def normalize_email(value):
+    value = str(value or "").strip().lower()
+    if not value:
+        return ""
+    return value if EMAIL_RE.fullmatch(value) else None
+
+
+def normalize_phone(value):
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    if not PHONE_RE.fullmatch(value):
+        return None
+    digits = re.sub(r"\D", "", value)
+    if not 7 <= len(digits) <= 15:
+        return None
+    return digits
+
+
+def find_account(identifier):
+    raw = str(identifier or "").strip()
+    if not raw:
+        return None
+    c = storage.conn()
+    # An explicit @ selects a Luna nickname; otherwise detect email/phone first.
+    if raw.startswith("@"):
+        un = raw[1:].strip().lower()
+        return c.execute("SELECT * FROM accounts WHERE username=?", (un,)).fetchone()
+    email = normalize_email(raw)
+    if email:
+        return c.execute("SELECT * FROM accounts WHERE lower(email)=?", (email,)).fetchone()
+    # Prefer a Luna nickname for plain alphanumeric input (numeric-only nicknames are valid).
+    un = raw.lower()
+    if not raw.startswith("+") and re.fullmatch(r"[A-Za-z0-9_.]{3,24}", raw):
+        found = c.execute("SELECT * FROM accounts WHERE username=?", (un,)).fetchone()
+        if found:
+            return found
+    phone = normalize_phone(raw)
+    if phone:
+        found = c.execute("SELECT * FROM accounts WHERE phone=?", (phone,)).fetchone()
+        if found:
+            return found
+    return c.execute("SELECT * FROM accounts WHERE username=?", (un,)).fetchone()
 
 
 def start_code(telegram_id, purpose):
@@ -168,163 +225,69 @@ def take_code(telegram_id, purpose, code):
     return None
 
 
-def handle_telegram_link(token, telegram_user):
-    """Called only from the verified private-chat webhook after /start link_<token>."""
+def handle_telegram_recovery_link(token, telegram_user):
+    """Link Telegram to an already authenticated Luna account for password recovery only."""
     token_hash = telegram_link_hash(token)
     c = storage.conn()
     link = c.execute("SELECT * FROM telegram_links WHERE token_hash=?", (token_hash,)).fetchone()
-    if not link or link["expires"] < storage.now():
-        return "Эта ссылка устарела или уже недействительна. Вернитесь на сайт Luna и запросите новую."
+    if not link or link["expires"] < storage.now() or link["purpose"] != "recovery_link":
+        return "Эта ссылка устарела или недействительна. Вернитесь в настройки Luna и создайте новую."
     if link["status"] == "verified":
-        return "✅ Telegram уже подтверждён. Вернитесь на сайт Luna и нажмите «Проверить подтверждение»."
-    if link["status"] == "already_linked":
-        return "Этот Telegram уже привязан к аккаунту Luna. На сайте выберите «Вход»."
-    if link["status"] == "no_account":
-        return "Этот Telegram пока не привязан к аккаунту Luna. На сайте выберите «Регистрация»."
-    if link["status"] == "processing":
-        return "⏳ Подтверждение уже обрабатывается. Вернитесь на сайт через несколько секунд."
-
+        return "✅ Telegram уже подключён для восстановления пароля. Можно вернуться в Luna."
     telegram_id = str(telegram_user.get("id") or "").strip()
     actual_username = str(telegram_user.get("username") or "").strip().lstrip("@").casefold()
-    if not telegram_id.isdigit() or not (5 <= len(telegram_id) <= 16):
-        return "Не удалось прочитать Telegram ID. Попробуйте открыть бота ещё раз."
-    if not actual_username:
-        return "У вашего Telegram-аккаунта не задан username. Создайте его в настройках Telegram, затем повторите привязку."
-    if not security.same(actual_username, link["expected_username"].casefold()):
-        return (
-            f"❌ Username не совпадает. Сейчас ваш Telegram username: @{actual_username}. "
-            "Вернитесь на сайт и укажите именно его."
-        )
-
-    if link["purpose"] == "reg":
-        if c.execute("SELECT 1 FROM accounts WHERE telegram_id=?", (telegram_id,)).fetchone():
-            c.execute("UPDATE telegram_links SET status='already_linked' WHERE token_hash=?", (token_hash,))
-            return "Этот Telegram уже привязан к аккаунту Luna. Выберите на сайте «Вход»."
-    else:
-        if not c.execute("SELECT 1 FROM accounts WHERE telegram_id=?", (telegram_id,)).fetchone():
-            c.execute("UPDATE telegram_links SET status='no_account' WHERE token_hash=?", (token_hash,))
-            return "Аккаунт с этим Telegram пока не найден. Вернитесь на сайт и выберите «Регистрация»."
-
-    changed = c.execute(
-        "UPDATE telegram_links SET status='processing',telegram_id=?,actual_username=? "
-        "WHERE token_hash=? AND status='pending'",
-        (telegram_id, actual_username, token_hash)
-    ).rowcount
-    if not changed:
-        return "⏳ Эта ссылка уже обрабатывается. Вернитесь на сайт и проверьте подтверждение."
-
-    if not start_code(telegram_id, link["purpose"]):
-        c.execute(
-            "UPDATE telegram_links SET status='pending',telegram_id=NULL,actual_username=NULL WHERE token_hash=?",
-            (token_hash,)
-        )
-        return "Не удалось отправить код. Напишите боту /start ещё раз или запросите новую ссылку на сайте."
-
-    c.execute("UPDATE telegram_links SET status='verified' WHERE token_hash=?", (token_hash,))
-    return (
-        "✅ Telegram успешно подтверждён!\n\n"
-        "Код подтверждения отправлен отдельным сообщением. Вернитесь на сайт Luna, "
-        "нажмите «Проверить подтверждение» и введите полученный код."
-    )
+    if not telegram_id.isdigit():
+        return "Не удалось определить Telegram-аккаунт. Попробуйте ещё раз."
+    if not actual_username or not security.same(actual_username, link["expected_username"].casefold()):
+        return f"❌ Username не совпадает. Сейчас ваш Telegram username: @{actual_username or 'не задан'}. Вернитесь в Luna и укажите правильный username."
+    owner = c.execute("SELECT uid FROM accounts WHERE telegram_id=?", (telegram_id,)).fetchone()
+    if owner and owner["uid"] != link["account_uid"]:
+        return "Этот Telegram уже привязан к другому аккаунту Luna."
+    updated = c.execute("UPDATE accounts SET telegram_id=? WHERE uid=?", (telegram_id, link["account_uid"])).rowcount
+    if not updated:
+        return "Аккаунт Luna не найден. Войдите в него и создайте новую ссылку."
+    c.execute("UPDATE telegram_links SET status='verified',telegram_id=?,actual_username=? WHERE token_hash=?",
+              (telegram_id, actual_username, token_hash))
+    storage.audit("Telegram подключён как способ восстановления пароля", uid=link["account_uid"])
+    return "✅ Telegram подключён! Теперь через этого бота можно получить код, если вы забудете пароль Luna. Для обычного входа бот не нужен."
 
 
-@app.post("/api/auth/start")
-def auth_start():
+@app.post("/api/auth/login-info")
+def auth_login_info():
     d = body()
-    purpose = d.get("purpose")
-    if purpose not in ("reg", "login"):
-        return err("Неизвестная операция авторизации")
-    if not config.BOT_ENABLED or not config.BOT_USERNAME:
-        return err("Telegram-бот не настроен. Проверьте BOT_TOKEN и BOT_USERNAME в bot_settings.txt", 503)
-
-    entered = str(d.get("telegram_username", "")).strip().lstrip("@")
-    if not TELEGRAM_USERNAME_RE.fullmatch(entered):
-        return err("Введите Telegram username: от 5 до 32 символов, латинские буквы, цифры и _; можно с @")
-    expected_username = entered.casefold()
-    if security.hit("telegram-link-ip:" + g.ip, 6, 900):
-        return err("Слишком много попыток привязки. Попробуйте через 15 минут", 429)
-
-    token = secrets.token_urlsafe(24)
-    token_hash = telegram_link_hash(token)
-    now = storage.now()
-    c = storage.conn()
-    c.execute("DELETE FROM telegram_links WHERE expires<?", (now,))
-    c.execute(
-        "INSERT INTO telegram_links(token_hash,expected_username,purpose,status,created,expires) VALUES(?,?,?,'pending',?,?)",
-        (token_hash, expected_username, purpose, now, now + config.BOT_LINK_TTL)
-    )
-    deep_link = f"https://t.me/{config.BOT_USERNAME}?start=link_{token}"
-    storage.audit("создана Telegram-ссылка привязки (" + purpose + ")", g.ip)
-    return jsonify({"ok": True, "link_token": token, "bot_url": deep_link,
-                    "expires_in": config.BOT_LINK_TTL, "username": expected_username})
-
-
-@app.post("/api/auth/link-status")
-def auth_link_status():
-    d = body()
-    link = get_telegram_link(d.get("link_token"))
-    if not link:
-        return err("Ссылка привязки истекла. Начните заново", 410)
-    status = link["status"]
-    result = {"status": status, "expires_in": max(0, link["expires"] - storage.now())}
-    if status == "verified":
-        result.update({"telegram_id": link["telegram_id"], "telegram_username": link["actual_username"]})
-    return jsonify(result)
-
-
-@app.post("/api/auth/resend")
-def auth_resend():
-    d = body()
-    link = get_telegram_link(d.get("link_token"), verified=True)
-    if not link:
-        return err("Сначала подтвердите Telegram через кнопку Start у бота", 400)
-    telegram_id = link["telegram_id"]
-    if security.hit("telegram-resend:" + telegram_id, 3, 900):
-        return err("Слишком часто. Запросите новый код позже", 429)
-    if not start_code(telegram_id, link["purpose"]):
-        return err("Не удалось отправить сообщение. Откройте бота и нажмите Start", 502)
-    return jsonify({"ok": True})
-
-
-@app.post("/api/auth/check-name")
-def check_name():
-    d = body()
-    un = str(d.get("username", "")).strip().lower().lstrip("@")
-    link = get_telegram_link(d.get("link_token"), purpose="reg", verified=True)
-    if not link:
-        return err("Сначала подтвердите Telegram", 401)
-    taken = storage.conn().execute("SELECT 1 FROM accounts WHERE username=?", (un,)).fetchone()
-    reserved = un == config.ADMIN_USERNAME and (
-        not config.ADMIN_TELEGRAM_USERNAME
-        or link["actual_username"] != config.ADMIN_TELEGRAM_USERNAME
-        or bool(rules.owner_uid())
-    )
-    return jsonify({"taken": bool(taken) or reserved})
+    identifier = str(d.get("identifier", ""))[:254]
+    if security.hit("login-lookup:" + g.ip, 15, 900):
+        return err("Слишком много попыток. Попробуйте позже", 429)
+    acc = find_account(identifier)
+    if not acc:
+        return err("Аккаунт не найден. Проверьте ник, почту или телефон", 404)
+    identity = acc["auth_identity"] or acc["telegram_id"] or acc["uid"]
+    return jsonify({"uid": acc["uid"], "auth_identity": identity})
 
 
 @app.post("/api/auth/register")
 def auth_register():
     d = body()
-    link = get_telegram_link(d.get("link_token"), purpose="reg", verified=True)
-    if not link:
-        return err("Telegram не подтверждён или ссылка истекла. Начните регистрацию заново", 401)
-    telegram_id = link["telegram_id"]
-    actual_username = link["actual_username"]
     un = str(d.get("username", "")).strip().lower().lstrip("@")
     name = str(d.get("name", "")).strip()[:32]
-    if not config.BOT_ENABLED:
-        return err("Telegram-бот не настроен", 503)
+    uid = str(d.get("uid", ""))
+    email = normalize_email(d.get("email"))
+    phone = normalize_phone(d.get("phone"))
+    if not re.fullmatch(r"u[a-f0-9]{20}", uid):
+        return err("Не удалось создать идентификатор аккаунта. Обновите страницу и попробуйте ещё раз")
     if not USER_RE.match(un):
-        return err("Имя пользователя: латиница, цифры, «_» и «.», от 3 до 24 символов")
+        return err("Ник Luna: латиница, цифры, «_» и «.», от 3 до 24 символов")
     if not name:
         return err("Введите имя")
+    if email is None:
+        return err("Проверьте адрес Gmail или другой почты")
+    if phone is None:
+        return err("Проверьте номер телефона в международном формате")
     if un == config.ADMIN_USERNAME:
-        if not config.ADMIN_TELEGRAM_USERNAME:
-            return err("В bot_settings.txt не задан ADMIN_TELEGRAM_USERNAME")
-        if actual_username != config.ADMIN_TELEGRAM_USERNAME:
-            return err("Это имя пользователя зарезервировано")
         if rules.owner_uid():
-            return err("Владелец Luna уже зарегистрирован")
+            return err("Имя владельца уже занято")
+        if not config.ADMIN_SETUP_CODE or not security.same(str(d.get("admin_setup_code", "")), config.ADMIN_SETUP_CODE):
+            return err("Для регистрации имени владельца нужен ADMIN_SETUP_CODE из приватных настроек Render")
     try:
         sign_pub = security.clean_jwk(d.get("sign_pub"))
         pub = security.clean_jwk(d.get("pub"))
@@ -335,62 +298,167 @@ def auth_register():
         return err("Повреждённые данные")
     c = storage.conn()
     if c.execute("SELECT 1 FROM accounts WHERE username=?", (un,)).fetchone():
-        return err("Это имя уже занято")
-    if c.execute("SELECT 1 FROM accounts WHERE telegram_id=?", (telegram_id,)).fetchone():
-        return err("Этот Telegram уже привязан к аккаунту. Попробуйте войти")
-    bad = take_code(telegram_id, "reg", d.get("code"))
-    if bad:
-        return err(bad)
-    uid = "u" + secrets.token_hex(10)
+        return err("Этот ник уже занят")
+    if email and c.execute("SELECT 1 FROM accounts WHERE lower(email)=?", (email,)).fetchone():
+        return err("Эта почта уже используется")
+    if phone and c.execute("SELECT 1 FROM accounts WHERE phone=?", (phone,)).fetchone():
+        return err("Этот номер уже используется")
     salt = secrets.token_hex(16)
-    # Legacy email column remains for database compatibility; no email is sent or used.
-    internal_key = f"tg-{telegram_id}@telegram.local"
+    stored_email = email or f"no-email-{uid}@accounts.luna.invalid"
     try:
         c.execute(
-            "INSERT INTO accounts(uid,email,username,auth_hash,auth_salt,sign_pub,vault,created,telegram_id) VALUES(?,?,?,?,?,?,?,?,?)",
-            (uid, internal_key, un, security.auth_hash(auth, salt), salt, json.dumps(sign_pub), json.dumps(vault), storage.now(), telegram_id))
-    except Exception:
-        return err("Telegram или имя уже заняты")
+            "INSERT INTO accounts(uid,email,username,auth_hash,auth_salt,sign_pub,vault,created,telegram_id,phone,auth_identity) VALUES(?,?,?,?,?,?,?,?,NULL,?,?)",
+            (uid, stored_email, un, security.auth_hash(auth, salt), salt, json.dumps(sign_pub), json.dumps(vault), storage.now(), phone or None, uid))
+    except Exception as exc:
+        print(f"[LUNA AUTH] account insert failed: {type(exc).__name__}", flush=True)
+        return err("Не удалось создать аккаунт: ник, почта или номер уже используются")
     t = int(time.time() * 1000)
     storage.put("users/" + uid, {"name": name, "user": un, "bio": "", "photo": None, "g": int(uid[1:5], 16) % 8,
                                  "banner": {"i": int(uid[5:9], 16) % 8}, "wear": None, "t": t, "seen": t,
                                  "pub": pub, "kid": kid, "pubs": {kid: pub}, "v": 4})
     storage.put("priv/" + uid, {"vault": vault, "stars": 0, "got": [], "close": [], "set": {}})
     storage.put("names/" + un, {"uid": uid})
-    if un == config.ADMIN_USERNAME and actual_username == config.ADMIN_TELEGRAM_USERNAME and not rules.owner_uid():
+    if un == config.ADMIN_USERNAME and not rules.owner_uid():
         storage.put("meta/owner", {"uid": uid})
-    c.execute("DELETE FROM telegram_links WHERE token_hash=?", (link["token_hash"],))
-    storage.audit("регистрация через Telegram username", g.ip, uid)
-    return jsonify({"uid": uid})
+    storage.audit("регистрация по нику и паролю", g.ip, uid)
+    return jsonify({"uid": uid, "auth_identity": uid})
 
 
 @app.post("/api/auth/login")
 def auth_login():
     d = body()
-    link = get_telegram_link(d.get("link_token"), purpose="login", verified=True)
-    if not link:
-        return err("Telegram не подтверждён или ссылка истекла. Начните вход заново", 401)
-    telegram_id = link["telegram_id"]
-    c = storage.conn()
-    acc = c.execute("SELECT * FROM accounts WHERE telegram_id=?", (telegram_id,)).fetchone()
+    identifier = str(d.get("identifier", ""))[:254]
+    acc = find_account(identifier)
     if not acc:
-        return err("Аккаунт с этим Telegram не найден. Выберите регистрацию")
+        return err("Неверный ник, почта, телефон или пароль", 401)
     if acc["locked_until"] > storage.now():
-        return err(f"Аккаунт временно заблокирован после неверных паролей. Подождите {acc['locked_until'] - storage.now()} с", 429)
-    bad = take_code(telegram_id, "login", d.get("code"))
-    if bad:
-        return err(bad)
+        return err(f"Аккаунт временно заблокирован. Подождите {acc['locked_until'] - storage.now()} с", 429)
+    identity = acc["auth_identity"] or acc["telegram_id"] or acc["uid"]
     if not security.same(acc["auth_hash"], security.auth_hash(str(d.get("auth", "")), acc["auth_salt"])):
         fails = acc["fails"] + 1
         lock = storage.now() + min(3600, 30 * 2 ** max(0, fails - 3)) if fails >= 3 else 0
-        c.execute("UPDATE accounts SET fails=?,locked_until=? WHERE uid=?", (fails, lock, acc["uid"]))
+        storage.conn().execute("UPDATE accounts SET fails=?,locked_until=? WHERE uid=?", (fails, lock, acc["uid"]))
         storage.audit("неверный пароль", g.ip, acc["uid"])
-        start_code(telegram_id, "login")
-        return err("Неверный пароль. Новый код отправлен в Telegram", 403)
-    c.execute("UPDATE accounts SET fails=0,locked_until=0 WHERE uid=?", (acc["uid"],))
-    c.execute("DELETE FROM telegram_links WHERE token_hash=?", (link["token_hash"],))
-    storage.audit("вход через Telegram username", g.ip, acc["uid"])
-    return jsonify({"uid": acc["uid"], "vault": json.loads(acc["vault"]), "username": acc["username"]})
+        return err("Неверный ник, почта, телефон или пароль", 401)
+    storage.conn().execute("UPDATE accounts SET fails=0,locked_until=0 WHERE uid=?", (acc["uid"],))
+    storage.audit("вход по идентификатору и паролю", g.ip, acc["uid"])
+    return jsonify({"uid": acc["uid"], "auth_identity": identity,
+                    "vault": json.loads(acc["vault"]), "username": acc["username"]})
+
+
+@app.post("/api/auth/forgot-start")
+def auth_forgot_start():
+    d = body()
+    if security.hit("forgot:" + g.ip, 5, 900):
+        return err("Слишком много запросов. Попробуйте позже", 429)
+    acc = find_account(str(d.get("identifier", ""))[:254])
+    if not acc:
+        return err("Если аккаунт существует и Telegram подключён, код будет отправлен в LunaBot", 404)
+    if not acc["telegram_id"]:
+        return err("Для восстановления сначала нужно подключить @Luna_2Code_bot в настройках аккаунта. Если вы ещё можете войти, сделайте это в Настройки → Безопасность.", 400)
+    if not config.BOT_ENABLED:
+        return err("LunaBot временно недоступен. Попробуйте позже", 503)
+    if security.hit("forgot-account:" + acc["uid"], 3, 3600):
+        return err("Слишком много запросов для этого аккаунта. Попробуйте позже", 429)
+    if not start_code(acc["telegram_id"], "reset"):
+        return err("Не удалось отправить код. Откройте @Luna_2Code_bot и нажмите Start", 502)
+    storage.audit("запрошен код восстановления пароля", g.ip, acc["uid"])
+    return jsonify({"ok": True, "uid": acc["uid"], "auth_identity": acc["auth_identity"] or acc["telegram_id"] or acc["uid"]})
+
+
+@app.post("/api/auth/forgot-reset")
+def auth_forgot_reset():
+    d = body()
+    acc = find_account(str(d.get("identifier", ""))[:254])
+    if not acc or not acc["telegram_id"]:
+        return err("Не удалось подтвердить аккаунт. Проверьте данные и привязку Telegram", 400)
+    bad = take_code(acc["telegram_id"], "reset", d.get("code"))
+    if bad:
+        return err(bad)
+    vault, auth = d.get("vault"), str(d.get("auth", ""))
+    if not isinstance(vault, dict) or len(json.dumps(vault)) > 20000 or len(auth) < 20:
+        return err("Повреждённые данные восстановления")
+    try:
+        sign_pub = security.clean_jwk(d.get("sign_pub"))
+        pub = security.clean_jwk(d.get("pub"))
+    except (ValueError, KeyError, TypeError):
+        return err("Повреждённые ключи шифрования")
+    kid = str(d.get("kid", ""))[:20]
+    salt = secrets.token_hex(16)
+    storage.conn().execute(
+        "UPDATE accounts SET auth_hash=?,auth_salt=?,vault=?,sign_pub=?,fails=0,locked_until=0 WHERE uid=?",
+        (security.auth_hash(auth, salt), salt, json.dumps(vault), json.dumps(sign_pub), acc["uid"]))
+    user = storage.get("users/" + acc["uid"]) or {}
+    pubs = dict(user.get("pubs") or {})
+    pubs[kid] = pub
+    user.update({"pub": pub, "kid": kid, "pubs": pubs})
+    storage.put("users/" + acc["uid"], user)
+    priv = storage.get("priv/" + acc["uid"]) or {}
+    priv["vault"] = vault
+    storage.put("priv/" + acc["uid"], priv)
+    storage.audit("пароль сброшен через Telegram", g.ip, acc["uid"])
+    return jsonify({"ok": True, "uid": acc["uid"], "auth_identity": acc["auth_identity"] or acc["telegram_id"] or acc["uid"]})
+
+
+@app.post("/api/account/identifiers")
+def account_identifiers():
+    d = body()
+    acc = storage.conn().execute("SELECT email,phone,telegram_id,uid FROM accounts WHERE uid=?", (g.uid,)).fetchone()
+    if not acc:
+        return err("Аккаунт не найден", 404)
+    if d.get("action", "get") == "get":
+        email = acc["email"] or ""
+        if email.endswith("@accounts.luna.invalid") or email.endswith("@telegram.local"):
+            email = ""
+        return jsonify({"email": email, "phone": acc["phone"] or "", "telegram_linked": bool(acc["telegram_id"])})
+    email = normalize_email(d.get("email"))
+    phone = normalize_phone(d.get("phone"))
+    if email is None:
+        return err("Проверьте адрес почты")
+    if phone is None:
+        return err("Проверьте номер телефона")
+    if email and storage.conn().execute("SELECT 1 FROM accounts WHERE lower(email)=? AND uid!=?", (email, g.uid)).fetchone():
+        return err("Эта почта уже привязана к другому аккаунту")
+    if phone and storage.conn().execute("SELECT 1 FROM accounts WHERE phone=? AND uid!=?", (phone, g.uid)).fetchone():
+        return err("Этот номер уже привязан к другому аккаунту")
+    stored_email = email or f"no-email-{g.uid}@accounts.luna.invalid"
+    try:
+        storage.conn().execute("UPDATE accounts SET email=?,phone=? WHERE uid=?", (stored_email, phone or None, g.uid))
+    except Exception:
+        return err("Не удалось сохранить контакты")
+    storage.audit("обновлены login-идентификаторы", g.ip, g.uid)
+    return jsonify({"ok": True, "email": email or "", "phone": phone or "", "telegram_linked": bool(acc["telegram_id"])})
+
+
+@app.post("/api/account/telegram-link")
+def account_telegram_link():
+    d = body()
+    if not config.BOT_ENABLED or not config.BOT_USERNAME:
+        return err("Бот не настроен. Проверьте BOT_TOKEN и BOT_USERNAME", 503)
+    username = str(d.get("telegram_username", "")).strip().lstrip("@")
+    if not TELEGRAM_USERNAME_RE.fullmatch(username):
+        return err("Введите Telegram username, например LunaUser123")
+    if security.hit("telegram-recovery-link:" + g.uid, 5, 3600):
+        return err("Слишком много попыток. Попробуйте позже", 429)
+    token = secrets.token_urlsafe(24)
+    now = storage.now()
+    c = storage.conn()
+    c.execute("DELETE FROM telegram_links WHERE expires<?", (now,))
+    c.execute(
+        "INSERT INTO telegram_links(token_hash,expected_username,purpose,status,account_uid,created,expires) VALUES(?,?,?,'pending',?,?,?)",
+        (telegram_link_hash(token), username.casefold(), "recovery_link", g.uid, now, now + config.BOT_LINK_TTL))
+    return jsonify({"ok": True, "link_token": token,
+                    "bot_url": f"https://t.me/{config.BOT_USERNAME}?start=link_{token}",
+                    "expires_in": config.BOT_LINK_TTL})
+
+
+@app.post("/api/account/telegram-link-status")
+def account_telegram_link_status():
+    d = body()
+    link = get_telegram_link(d.get("link_token"), purpose="recovery_link")
+    if not link or link["account_uid"] != g.uid:
+        return err("Ссылка истекла или не принадлежит этому аккаунту", 410)
+    return jsonify({"status": link["status"], "expires_in": max(0, link["expires"] - storage.now())})
 
 
 @app.post("/api/bot/ask")
@@ -419,7 +487,7 @@ def telegram_webhook(secret):
         return err("bot disabled", 503)
     try:
         update = request.get_json(silent=True) or {}
-        telegram_bot.handle_update(update, assistant, handle_telegram_link)
+        telegram_bot.handle_update(update, assistant, handle_telegram_recovery_link)
     except telegram_bot.TelegramError as exc:
         print(f"[LUNA BOT] Webhook message failed: {exc}", flush=True)
     except Exception as exc:

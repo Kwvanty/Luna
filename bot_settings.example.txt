@@ -3,15 +3,16 @@
 
 # Telegram BotFather token and public bot username (without @)
 BOT_TOKEN=
-BOT_USERNAME=
+BOT_USERNAME=Luna_2Code_bot
 
 # Public Render URL without a trailing slash, e.g. https://luna-example.onrender.com
 PUBLIC_URL=
 # Telegram webhook secret: use letters, digits, underscore and hyphen only
 WEBHOOK_SECRET=replace-with-a-private-random-secret
 
-# Telegram username of the owner allowed to register as @backmounta (without @)
-ADMIN_TELEGRAM_USERNAME=
+# One-time secret required to create the reserved @backmounta owner account.
+# Set a long random value in Render Secret Files / Environment; do not publish it.
+ADMIN_SETUP_CODE=
 
 # Verification code lifetime in seconds (120-1800)
 CODE_TTL_SECONDS=600

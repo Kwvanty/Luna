@@ -40,10 +40,10 @@ def send_message(chat_id, text):
 
 
 def send_code(chat_id, code, purpose):
-    if purpose == "reg":
-        title = "Подтверждение регистрации в Луне"
+    if purpose == "reset":
+        title = "Восстановление пароля Luna"
     else:
-        title = "Код для входа в Луну"
+        title = "Код безопасности Luna"
     text = (
         f"🌙 {title}\n\n"
         f"Ваш код: {code}\n\n"
@@ -103,16 +103,17 @@ def handle_update(update, assistant, link_handler=None):
         send_message(
             chat_id,
             "🌙 Привет! Я LunaBot.\n\n"
-            "Чтобы подключить Telegram к аккаунту Luna, введи свой @username на сайте и нажми «Открыть Telegram-бота». "
-            "Затем нажми Start по появившейся ссылке — код подтверждения придёт сюда.\n\n"
-            "Команды:\n/id — показать технический Telegram ID;\n/help — помощь."
+            "Telegram не нужен для обычной регистрации и входа в Luna. Он используется только для восстановления забытого пароля.\n\n"
+            "Сначала войдите в Luna, откройте Настройки → Безопасность → Подключить Telegram для восстановления, "
+            "затем откройте эту ссылку и нажмите Start.\n\n"
+            "Команды:\n/help — помощь."
         )
         return
     if command == "/id":
-        send_message(chat_id, f"Твой технический Telegram ID: {chat_id}. Для обычной регистрации и входа копировать его больше не нужно — на сайте укажи @username.")
+        send_message(chat_id, "Технический Telegram ID используется Luna только для доставки кода восстановления. Вводить его на сайте не нужно.")
         return
     if command == "/help":
-        send_message(chat_id, "Я помогаю подключить Telegram к Luna и отправляю коды подтверждения. На сайте введи @username, открой ссылку на бота и нажми Start. Никому не сообщай коды и пароли.")
+        send_message(chat_id, "Telegram нужен в Luna только если вы забыли пароль. Сначала войдите в аккаунт, затем откройте Настройки → Безопасность → Подключить Telegram для восстановления. Никому не сообщайте коды и пароли.")
         return
     if text.startswith("/"):
         send_message(chat_id, "Не знаю такой команды. Напиши /help, чтобы увидеть доступные команды.")

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>Луна — мессенджер</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Patrick+Hand&family=Noto+Color+Emoji&display=swap" rel="stylesheet">
+<!-- style.css проверяется браузером по подписи (integrity): подменённый файл не загрузится -->
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=css_version) }}" integrity="{{ css_sri }}" crossorigin="anonymous">
+</head>
+<body data-api="1">
+<div class="app" id="app">
+  <aside class="side">
+    <div class="sh">
+      <button class="ib rp" id="burg" aria-label="Меню"></button>
+      <label class="srch"><span id="sIc"></span><input id="q" type="search" placeholder="Поиск чатов и людей" autocomplete="off" aria-label="Поиск"></label>
+    </div>
+    <div id="mbar"></div>
+    <div id="stories"></div>
+    <div class="list intro" id="list"></div>
+    <div class="fmenu" id="fmenu"></div>
+    <button class="fab rp" id="fab" aria-label="Новый чат"></button>
+  </aside>
+  <main class="chat" id="chat">
+    <header class="ch" id="ch"></header>
+    <div id="pinb"></div>
+    <div class="msgs" id="msgs"></div>
+    <div class="foot" id="foot">
+      <button class="chbtn rp" id="chb" hidden></button>
+      <div class="cmp" id="cmp">
+        <div class="pop att" id="att"></div>
+        <div class="pop stp" id="stp"></div>
+        <div id="rpl"></div>
+        <div id="fxb" hidden></div>
+        <textarea id="ta" rows="1" placeholder="Отправить сообщение" aria-label="Сообщение"></textarea>
+        <div class="row">
+          <button class="chip rp" id="chipMe" aria-label="Мой профиль"></button>
+          <button class="emb rp" id="emb" aria-label="Эмодзи"></button>
+          <button class="go rp" id="go" aria-label="Вложения или отправка"></button>
+        </div>
+      </div>
+    </div>
+  </main>
+  <section class="info" id="info"><div class="inw" id="inw"></div></section>
+</div>
+<div class="ov" id="ov"></div>
+<aside class="dr" id="dr" aria-label="Меню"></aside>
+<div class="toast" id="toast" role="status"></div>
+{% if bot_widget_enabled %}
+<div class="luna-assistant" id="lunaAssistant">
+  <button class="la-fab" id="laFab" type="button" aria-label="Открыть справку Луны" aria-expanded="false">🌙</button>
+  <section class="la-panel" id="laPanel" aria-label="Справка Луны" hidden>
+    <header class="la-head">
+      <span class="la-avatar">🌙</span>
+      <span class="la-headcopy"><b>Справка {{ bot_name }}</b><small>Ответы на частые вопросы</small></span>
+      <button class="la-close" id="laClose" type="button" aria-label="Закрыть">×</button>
+    </header>
+    <div class="la-messages" id="laMessages" role="log" aria-live="polite">
+      <div class="la-msg bot">Привет! Я справка {{ bot_name }} 🌙 Выбери тему или задай вопрос о регистрации, Telegram, чатах и настройках.</div>
+    </div>
+    <form class="la-form" id="laForm">
+      <textarea id="laInput" rows="1" maxlength="1500" placeholder="Напишите вопрос…" aria-label="Ваш вопрос"></textarea>
+      <button type="submit" id="laSend" aria-label="Отправить">➤</button>
+    </form>
+    <p class="la-note">Не отправляйте сюда пароли, коды или секретные ключи.</p>
+  </section>
+</div>
+{% endif %}
+<input type="file" id="fImg" accept="image/*" hidden>
+<input type="file" id="fAny" hidden>
+<input type="file" id="fAv" accept="image/*" hidden>
+<input type="file" id="fBn" accept="image/*" hidden>
+<input type="file" id="fWall" accept="image/*" hidden>
+<input type="file" id="fSt" accept="image/*" hidden>
+<script src="{{ url_for('static', filename='js/app.js', v=js_version) }}" integrity="{{ js_sri }}" crossorigin="anonymous"></script>
+{% if bot_widget_enabled %}<script src="{{ url_for('static', filename='js/assistant.js', v=assistant_version) }}" integrity="{{ assistant_sri }}" crossorigin="anonymous"></script>{% endif %}
+</body>
+</html>

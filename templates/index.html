@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Patrick+Hand&family=Noto+Color+Emoji&display=swap" rel="stylesheet">
 <!-- style.css проверяется браузером по подписи (integrity): подменённый файл не загрузится -->
-<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" integrity="{{ css_sri }}" crossorigin="anonymous">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=css_version) }}" integrity="{{ css_sri }}" crossorigin="anonymous">
 </head>
 <body data-api="1">
 <div class="app" id="app">
@@ -76,7 +76,7 @@
 <input type="file" id="fBn" accept="image/*" hidden>
 <input type="file" id="fWall" accept="image/*" hidden>
 <input type="file" id="fSt" accept="image/*" hidden>
-<script src="{{ url_for('static', filename='js/app.js') }}" integrity="{{ js_sri }}" crossorigin="anonymous"></script>
-{% if bot_widget_enabled %}<script src="{{ url_for('static', filename='js/assistant.js') }}" integrity="{{ assistant_sri }}" crossorigin="anonymous"></script>{% endif %}
+<script src="{{ url_for('static', filename='js/app.js', v=js_version) }}" integrity="{{ js_sri }}" crossorigin="anonymous"></script>
+{% if bot_widget_enabled %}<script src="{{ url_for('static', filename='js/assistant.js', v=assistant_version) }}" integrity="{{ assistant_sri }}" crossorigin="anonymous"></script>{% endif %}
 </body>
 </html>
