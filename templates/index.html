@@ -12,7 +12,7 @@
 <!-- style.css проверяется браузером по подписи (integrity): подменённый файл не загрузится -->
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" integrity="{{ css_sri }}" crossorigin="anonymous">
 </head>
-<body data-api="1">
+<body data-api="1" data-bot-username="{{ bot_username }}">
 <div class="app" id="app">
   <aside class="side">
     <div class="sh">
@@ -50,6 +50,26 @@
 <div class="ov" id="ov"></div>
 <aside class="dr" id="dr" aria-label="Меню"></aside>
 <div class="toast" id="toast" role="status"></div>
+{% if bot_widget_enabled %}
+<div class="luna-assistant" id="lunaAssistant">
+  <button class="la-fab" id="laFab" type="button" aria-label="Открыть справку Луны" aria-expanded="false">🌙</button>
+  <section class="la-panel" id="laPanel" aria-label="Справка Луны" hidden>
+    <header class="la-head">
+      <span class="la-avatar">🌙</span>
+      <span class="la-headcopy"><b>Справка {{ bot_name }}</b><small>Ответы на частые вопросы</small></span>
+      <button class="la-close" id="laClose" type="button" aria-label="Закрыть">×</button>
+    </header>
+    <div class="la-messages" id="laMessages" role="log" aria-live="polite">
+      <div class="la-msg bot">Привет! Я справка {{ bot_name }} 🌙 Выбери тему или задай вопрос о регистрации, Telegram, чатах и настройках.</div>
+    </div>
+    <form class="la-form" id="laForm">
+      <textarea id="laInput" rows="1" maxlength="1500" placeholder="Напишите вопрос…" aria-label="Ваш вопрос"></textarea>
+      <button type="submit" id="laSend" aria-label="Отправить">➤</button>
+    </form>
+    <p class="la-note">Не отправляйте сюда пароли, коды или секретные ключи.</p>
+  </section>
+</div>
+{% endif %}
 <input type="file" id="fImg" accept="image/*" hidden>
 <input type="file" id="fAny" hidden>
 <input type="file" id="fAv" accept="image/*" hidden>
@@ -57,5 +77,6 @@
 <input type="file" id="fWall" accept="image/*" hidden>
 <input type="file" id="fSt" accept="image/*" hidden>
 <script src="{{ url_for('static', filename='js/app.js') }}" integrity="{{ js_sri }}" crossorigin="anonymous"></script>
+{% if bot_widget_enabled %}<script src="{{ url_for('static', filename='js/assistant.js') }}" integrity="{{ assistant_sri }}" crossorigin="anonymous"></script>{% endif %}
 </body>
 </html>

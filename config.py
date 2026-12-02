@@ -1,9 +1,4 @@
-"""Луна · настройки сервера.
-
-Все значения берутся из переменных окружения (или файла .env рядом с app.py).
-Ничего секретного в коде не хранится: секретный ключ сервера создаётся
-один раз при первом запуске и лежит в data/secret.key.
-"""
+"""Luna configuration: environment, .env and bot_settings.txt."""
 import os
 import secrets
 from pathlib import Path
@@ -11,19 +6,48 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 
 
-def _load_env():
-    env = BASE / ".env"
-    if not env.exists():
-        return
-    for line in env.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
+def _parse_kv(path: Path):
+    values = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for raw in lines:
+        line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def _load_env():
+    for key, value in _parse_kv(BASE / ".env").items():
+        os.environ.setdefault(key, value)
+
+
+def _load_bot_settings():
+    # Render Secret Files are preferred over the local file.
+    candidates = []
+    custom = os.environ.get("LUNA_BOT_SETTINGS_FILE", "").strip()
+    if custom:
+        candidates.append(Path(custom))
+    candidates.extend([Path("/etc/secrets/bot_settings.txt"), BASE / "bot_settings.txt"])
+    values = {}
+    for path in candidates:
+        values = _parse_kv(path)
+        if values:
+            break
+    return values
 
 
 _load_env()
+_BOT = _load_bot_settings()
+
+
+def setting(name, default=""):
+    return os.environ.get(name, _BOT.get(name, default)).strip()
+
 
 DATA_DIR = Path(os.environ.get("LUNA_DATA", BASE / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -36,43 +60,33 @@ def _secret():
     if os.environ.get("LUNA_SECRET"):
         return os.environ["LUNA_SECRET"].encode()
     if not p.exists():
-        p.write_text(secrets.token_hex(32))
+        p.write_text(secrets.token_hex(32), encoding="utf-8")
         try:
             os.chmod(p, 0o600)
         except OSError:
             pass
-    return p.read_text().strip().encode()
+    return p.read_text(encoding="utf-8").strip().encode()
 
 
 SECRET = _secret()
-
 HOST = os.environ.get("LUNA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("LUNA_PORT", "5000"))
-# за прокси (nginx, Render и т.п.) реальный IP приходит в X-Forwarded-For
 TRUST_PROXY = os.environ.get("LUNA_TRUST_PROXY", "0") == "1"
 
-# владелец звёзд: только аккаунт с этой почтой может взять имя @backmounta
 ADMIN_USERNAME = os.environ.get("LUNA_ADMIN_USERNAME", "backmounta").lower()
-ADMIN_EMAIL = os.environ.get("LUNA_ADMIN_EMAIL", "").strip().lower()
+ADMIN_TELEGRAM_ID = setting("ADMIN_TELEGRAM_ID")
+BOT_TOKEN = setting("BOT_TOKEN") or setting("TELEGRAM_BOT_TOKEN")
+BOT_USERNAME = setting("BOT_USERNAME").lstrip("@")
+BOT_PUBLIC_URL = setting("PUBLIC_URL").rstrip("/")
+BOT_WEBHOOK_SECRET = setting("WEBHOOK_SECRET")
+BOT_ENABLED = bool(BOT_TOKEN)
+BOT_CODE_TTL = max(120, min(1800, int(setting("CODE_TTL_SECONDS", "600") or "600")))
 
-# почта для кодов подтверждения
-SMTP_HOST = os.environ.get("SMTP_HOST", "")
-SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
-SMTP_USER = os.environ.get("SMTP_USER", "")
-SMTP_PASS = os.environ.get("SMTP_PASS", "")
-SMTP_SSL = os.environ.get("SMTP_SSL", "0") == "1"
-MAIL_FROM = os.environ.get("MAIL_FROM", SMTP_USER or "luna@localhost")
+BOT_NAME = setting("BOT_NAME", "Луна") or "Луна"
+BOT_WIDGET_ENABLED = setting("BOT_WIDGET_ENABLED", "1") != "0"
 
-# если почта не настроена — код печатается в консоль сервера (только для проверки у себя)
-DEV_CONSOLE_CODES = not SMTP_HOST
-
-# необязательный список разрешённых IP или сетей через запятую, например 10.0.0.0/8,1.2.3.4
 ALLOWED_IPS = [x.strip() for x in os.environ.get("LUNA_ALLOWED_IPS", "").split(",") if x.strip()]
-
-# проверка домена почты через DNS (MX). Выключать только для проверки без интернета
-MX_CHECK = os.environ.get("LUNA_MX_CHECK", "1") != "0"
-
-MAX_JSON = 2 * 1024 * 1024           # одно сообщение/документ
-MAX_BLOB = 25 * 1024 * 1024          # видео и файлы
-CODE_TTL = 10 * 60                   # код из письма живёт 10 минут
-SIG_WINDOW = 120                     # подпись запроса действительна 2 минуты
+MAX_JSON = 2 * 1024 * 1024
+MAX_BLOB = 25 * 1024 * 1024
+CODE_TTL = BOT_CODE_TTL
+SIG_WINDOW = 120

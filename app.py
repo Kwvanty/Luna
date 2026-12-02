@@ -17,20 +17,22 @@ import time
 from flask import Flask, Response, abort, g, jsonify, render_template, request, send_file
 
 import config
-import mailer
+import assistant
 import rules
 import security
 import storage
+import telegram_bot
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["MAX_CONTENT_LENGTH"] = config.MAX_BLOB + 1024
 app.json.ensure_ascii = False
 storage.init()
+telegram_bot.setup_webhook()
 
 USER_RE = re.compile(r"^[a-z0-9_.]{3,24}$")
 PRESENCE = {}           # uid -> {"t":..., "typing":...}; только в памяти
 PRES_LOCK = threading.Lock()
-OPEN = {"/api/auth/start", "/api/auth/register", "/api/auth/login", "/api/auth/check-name"}
+OPEN = {"/api/auth/start", "/api/auth/register", "/api/auth/login", "/api/auth/check-name", "/api/bot/ask"}
 
 
 def sri(path):
@@ -94,75 +96,119 @@ def body():
 # ---------------- страница ----------------
 @app.get("/")
 def index():
-    return render_template("index.html", css_sri=sri("css/style.css"), js_sri=sri("js/app.js"))
+    return render_template(
+        "index.html",
+        css_sri=sri("css/style.css"),
+        js_sri=sri("js/app.js"),
+        assistant_sri=sri("js/assistant.js"),
+        bot_username=config.BOT_USERNAME,
+        bot_name=config.BOT_NAME,
+        bot_widget_enabled=config.BOT_WIDGET_ENABLED,
+    )
 
 
-# ---------------- вход и регистрация ----------------
-def start_code(email, purpose):
+# ---------------- Telegram: вход и регистрация ----------------
+def telegram_code_key(telegram_id):
+    return "tg:" + str(telegram_id)
+
+
+def start_code(telegram_id, purpose):
+    if not config.BOT_ENABLED:
+        return False
     code = security.new_code()
+    key = telegram_code_key(telegram_id)
     storage.conn().execute(
         "INSERT INTO codes VALUES(?,?,?,?,0) ON CONFLICT(email,purpose) DO UPDATE SET hash=excluded.hash,expires=excluded.expires,tries=0",
-        (email, purpose, security.code_hash(email, purpose, code), storage.now() + config.CODE_TTL))
-    return mailer.send_code(email, code, purpose)
+        (key, purpose, security.code_hash(key, purpose, code), storage.now() + config.CODE_TTL))
+    try:
+        telegram_bot.send_code(telegram_id, code, purpose)
+        return True
+    except telegram_bot.TelegramError as exc:
+        storage.conn().execute("DELETE FROM codes WHERE email=? AND purpose=?", (key, purpose))
+        print(f"[LUNA BOT] Could not deliver verification code: {exc}", flush=True)
+        return False
 
 
-def take_code(email, purpose, code):
+def take_code(telegram_id, purpose, code):
+    key = telegram_code_key(telegram_id)
     c = storage.conn()
-    r = c.execute("SELECT hash,expires,tries FROM codes WHERE email=? AND purpose=?", (email, purpose)).fetchone()
+    r = c.execute("SELECT hash,expires,tries FROM codes WHERE email=? AND purpose=?", (key, purpose)).fetchone()
     if not r or r["expires"] < storage.now():
-        return "Код устарел — запросите новый"
+        return "Код устарел — запросите новый в Telegram"
     if r["tries"] >= 5:
-        c.execute("DELETE FROM codes WHERE email=? AND purpose=?", (email, purpose))
+        c.execute("DELETE FROM codes WHERE email=? AND purpose=?", (key, purpose))
         return "Слишком много неверных попыток — запросите новый код"
-    if not security.same(r["hash"], security.code_hash(email, purpose, str(code).strip())):
-        c.execute("UPDATE codes SET tries=tries+1 WHERE email=? AND purpose=?", (email, purpose))
+    if not security.same(r["hash"], security.code_hash(key, purpose, str(code).strip())):
+        c.execute("UPDATE codes SET tries=tries+1 WHERE email=? AND purpose=?", (key, purpose))
         return "Неверный код"
-    c.execute("DELETE FROM codes WHERE email=? AND purpose=?", (email, purpose))
+    c.execute("DELETE FROM codes WHERE email=? AND purpose=?", (key, purpose))
     return None
 
 
 @app.post("/api/auth/start")
 def auth_start():
     d = body()
-    email = mailer.normalize(d.get("email"))
     purpose = d.get("purpose")
     if purpose not in ("reg", "login"):
         return err("bad purpose")
-    bad = mailer.check_email(email)
-    if bad:
-        return err(bad)
-    if security.hit("mail:" + email, 5, 900):
+    if not config.BOT_ENABLED:
+        return err("Telegram-бот ещё не настроен. Добавьте BOT_TOKEN в bot_settings.txt", 503)
+
+    if purpose == "reg":
+        telegram_id = str(d.get("telegram_id", "")).strip()
+        if not re.fullmatch(r"[0-9]{5,16}", telegram_id):
+            return err("Введите числовой Telegram ID из бота /id")
+        if storage.conn().execute("SELECT 1 FROM accounts WHERE telegram_id=?", (telegram_id,)).fetchone():
+            return err("Этот Telegram уже привязан к аккаунту. Попробуйте войти")
+        rate_key = "telegram-reg:" + telegram_id
+    else:
+        telegram_id = str(d.get("telegram_id", "")).strip()
+        if not re.fullmatch(r"[0-9]{5,16}", telegram_id):
+            return err("Введите числовой Telegram ID из команды /id")
+        acc = storage.conn().execute("SELECT uid FROM accounts WHERE telegram_id=?", (telegram_id,)).fetchone()
+        if not acc:
+            storage.audit("вход: Telegram ID не найден", g.ip)
+            return jsonify({"ok": True})  # одинаковый ответ не раскрывает наличие аккаунта
+        rate_key = "telegram-login:" + telegram_id
+
+    if security.hit(rate_key, 5, 900):
         return err("Слишком часто. Новый код можно запросить через 15 минут", 429)
-    exists = storage.conn().execute("SELECT 1 FROM accounts WHERE email=?", (email,)).fetchone()
-    if purpose == "reg" and exists:
-        return err("С этой почтой уже есть аккаунт — войдите")
-    if purpose == "login" and not exists:
-        storage.audit("вход: почта не найдена", g.ip)
-        return jsonify({"ok": True})      # ответ одинаковый, чтобы нельзя было перебирать чужие почты
-    if not start_code(email, purpose):
-        return err("Не удалось отправить письмо. Попробуйте позже", 502)
+    if not start_code(telegram_id, purpose):
+        return err("Не удалось написать в Telegram. Сначала откройте бота и нажмите Start", 502)
     return jsonify({"ok": True})
 
 
 @app.post("/api/auth/check-name")
 def check_name():
-    un = str(body().get("username", "")).lower()
+    d = body()
+    un = str(d.get("username", "")).lower()
+    telegram_id = str(d.get("telegram_id", "")).strip()
     taken = storage.conn().execute("SELECT 1 FROM accounts WHERE username=?", (un,)).fetchone()
-    return jsonify({"taken": bool(taken) or (un == config.ADMIN_USERNAME and bool(rules.owner_uid()))})
+    reserved = un == config.ADMIN_USERNAME and (
+        not config.ADMIN_TELEGRAM_ID or telegram_id != config.ADMIN_TELEGRAM_ID or bool(rules.owner_uid())
+    )
+    return jsonify({"taken": bool(taken) or reserved})
 
 
 @app.post("/api/auth/register")
 def auth_register():
     d = body()
-    email = mailer.normalize(d.get("email"))
+    telegram_id = str(d.get("telegram_id", "")).strip()
     un = str(d.get("username", "")).strip().lower()
     name = str(d.get("name", "")).strip()[:32]
+    if not re.fullmatch(r"[0-9]{5,16}", telegram_id):
+        return err("Неверный Telegram ID")
+    if not config.BOT_ENABLED:
+        return err("Telegram-бот не настроен", 503)
     if not USER_RE.match(un):
         return err("Имя пользователя: латиница, цифры, «_» и «.», от 3 до 24 символов")
     if not name:
         return err("Введите имя")
-    if un == config.ADMIN_USERNAME and config.ADMIN_EMAIL and email != config.ADMIN_EMAIL:
-        return err("Это имя зарезервировано")
+    if un == config.ADMIN_USERNAME:
+        if not config.ADMIN_TELEGRAM_ID:
+            return err("Владелец ещё не настроил ADMIN_TELEGRAM_ID в bot_settings.txt")
+        if telegram_id != config.ADMIN_TELEGRAM_ID:
+            return err("Это имя пользователя зарезервировано")
     try:
         sign_pub = security.clean_jwk(d.get("sign_pub"))
         pub = security.clean_jwk(d.get("pub"))
@@ -171,40 +217,49 @@ def auth_register():
     vault, kid, auth = d.get("vault"), str(d.get("kid", ""))[:20], str(d.get("auth", ""))
     if not isinstance(vault, dict) or len(json.dumps(vault)) > 20000 or len(auth) < 20:
         return err("Повреждённые данные")
-    bad = take_code(email, "reg", d.get("code"))
+    bad = take_code(telegram_id, "reg", d.get("code"))
     if bad:
         return err(bad)
     c = storage.conn()
     if c.execute("SELECT 1 FROM accounts WHERE username=?", (un,)).fetchone():
         return err("Это имя уже занято")
+    if c.execute("SELECT 1 FROM accounts WHERE telegram_id=?", (telegram_id,)).fetchone():
+        return err("Этот Telegram уже привязан к аккаунту")
     uid = "u" + secrets.token_hex(10)
     salt = secrets.token_hex(16)
+    # email is retained only as an internal legacy DB field; it is never used or sent.
+    internal_key = f"tg-{telegram_id}@telegram.local"
     try:
-        c.execute("INSERT INTO accounts(uid,email,username,auth_hash,auth_salt,sign_pub,vault,created) VALUES(?,?,?,?,?,?,?,?)",
-                  (uid, email, un, security.auth_hash(auth, salt), salt, json.dumps(sign_pub), json.dumps(vault), storage.now()))
+        c.execute(
+            "INSERT INTO accounts(uid,email,username,auth_hash,auth_salt,sign_pub,vault,created,telegram_id) VALUES(?,?,?,?,?,?,?,?,?)",
+            (uid, internal_key, un, security.auth_hash(auth, salt), salt, json.dumps(sign_pub), json.dumps(vault), storage.now(), telegram_id))
     except Exception:
-        return err("Почта или имя уже заняты")
+        return err("Telegram или имя уже заняты")
     t = int(time.time() * 1000)
     storage.put("users/" + uid, {"name": name, "user": un, "bio": "", "photo": None, "g": int(uid[1:5], 16) % 8,
                                  "banner": {"i": int(uid[5:9], 16) % 8}, "wear": None, "t": t, "seen": t,
                                  "pub": pub, "kid": kid, "pubs": {kid: pub}, "v": 4})
     storage.put("priv/" + uid, {"vault": vault, "stars": 0, "got": [], "close": [], "set": {}})
     storage.put("names/" + un, {"uid": uid})
-    if un == config.ADMIN_USERNAME and not rules.owner_uid():
+    if un == config.ADMIN_USERNAME and telegram_id == config.ADMIN_TELEGRAM_ID and not rules.owner_uid():
         storage.put("meta/owner", {"uid": uid})
-    storage.audit("регистрация", g.ip, uid)
+    storage.audit("регистрация через Telegram", g.ip, uid)
     return jsonify({"uid": uid})
 
 
 @app.post("/api/auth/login")
 def auth_login():
     d = body()
-    email = mailer.normalize(d.get("email"))
+    telegram_id = str(d.get("telegram_id", "")).strip()
+    if not re.fullmatch(r"[0-9]{5,16}", telegram_id):
+        return err("Неверный Telegram ID")
     c = storage.conn()
-    acc = c.execute("SELECT * FROM accounts WHERE email=?", (email,)).fetchone()
-    if acc and acc["locked_until"] > storage.now():
+    acc = c.execute("SELECT * FROM accounts WHERE telegram_id=?", (telegram_id,)).fetchone()
+    if not acc:
+        return err("Неверный код или Telegram ID")
+    if acc["locked_until"] > storage.now():
         return err(f"Аккаунт временно заблокирован после неверных паролей. Подождите {acc['locked_until'] - storage.now()} с", 429)
-    bad = take_code(email, "login", d.get("code")) if acc else "Неверный код"
+    bad = take_code(telegram_id, "login", d.get("code"))
     if bad:
         return err(bad)
     if not security.same(acc["auth_hash"], security.auth_hash(str(d.get("auth", "")), acc["auth_salt"])):
@@ -212,11 +267,45 @@ def auth_login():
         lock = storage.now() + min(3600, 30 * 2 ** max(0, fails - 3)) if fails >= 3 else 0
         c.execute("UPDATE accounts SET fails=?,locked_until=? WHERE uid=?", (fails, lock, acc["uid"]))
         storage.audit("неверный пароль", g.ip, acc["uid"])
-        start_code(email, "login")  # старый код сгорел — высылаем новый
-        return err("Неверный пароль. Мы отправили новый код на почту", 403)
+        start_code(telegram_id, "login")  # новый одноразовый код после неверного пароля
+        return err("Неверный пароль. Новый код отправлен в Telegram", 403)
     c.execute("UPDATE accounts SET fails=0,locked_until=0 WHERE uid=?", (acc["uid"],))
-    storage.audit("вход", g.ip, acc["uid"])
+    storage.audit("вход через Telegram", g.ip, acc["uid"])
     return jsonify({"uid": acc["uid"], "vault": json.loads(acc["vault"]), "username": acc["username"]})
+
+
+@app.post("/api/bot/ask")
+def bot_ask():
+    if not config.BOT_WIDGET_ENABLED:
+        return err("Помощник временно отключён", 503)
+    if security.hit("assistant:" + g.ip, 12, 60):
+        return err("Слишком много сообщений. Попробуйте чуть позже", 429)
+    d = body()
+    message = d.get("message")
+    if not isinstance(message, str) or not message.strip() or len(message) > 1500:
+        return err("Напишите вопрос до 1500 символов")
+    history = d.get("history", [])
+    if not isinstance(history, list):
+        history = []
+    return jsonify({"reply": assistant.ask_assistant(message, history)})
+
+
+@app.post("/telegram/webhook/<secret>")
+def telegram_webhook(secret):
+    expected = config.BOT_WEBHOOK_SECRET
+    provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not expected or not security.same(secret, expected) or not security.same(provided, expected):
+        abort(403)
+    if not config.BOT_ENABLED:
+        return err("bot disabled", 503)
+    try:
+        update = request.get_json(silent=True) or {}
+        telegram_bot.handle_update(update, assistant)
+    except telegram_bot.TelegramError as exc:
+        print(f"[LUNA BOT] Webhook message failed: {exc}", flush=True)
+    except Exception as exc:
+        print(f"[LUNA BOT] Webhook handler error: {type(exc).__name__}", flush=True)
+    return jsonify({"ok": True})
 
 
 @app.post("/api/auth/password")
@@ -459,8 +548,8 @@ def too_big(_):
 
 if __name__ == "__main__":
     print(f"\n  🌙 Луна запущена: http://{config.HOST}:{config.PORT}\n")
-    if config.DEV_CONSOLE_CODES:
-        print("  ⚠ Почта не настроена (SMTP_HOST в .env) — коды подтверждения печатаются здесь, в консоли.\n")
+    if not config.BOT_ENABLED:
+        print("  ⚠ Telegram-бот не настроен: заполните bot_settings.txt.\n")
     try:
         from waitress import serve
         serve(app, host=config.HOST, port=config.PORT, threads=16)

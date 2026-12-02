@@ -812,8 +812,32 @@ button.plq:hover{filter:brightness(1.08)}
 .svload{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border-radius:50%;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 .svm{position:relative}
-/* ===== вход по почте ===== */
+/* ===== вход через Telegram ===== */
 .lkseg{margin:14px 14px 4px}
 .fld.code{font-size:26px;letter-spacing:12px;text-align:center;font-variant-numeric:tabular-nums}
 .lkh p b{font-weight:600}
 .btns.two .sbtn{justify-content:center}
+
+/* ===== встроенный помощник Луны ===== */
+.luna-assistant{position:fixed;right:22px;bottom:22px;z-index:350;font-family:Roboto,Arial,sans-serif;color:var(--ink,#f5f5f7)}
+.la-fab{width:58px;height:58px;border:0;border-radius:50%;display:grid;place-items:center;font-size:27px;cursor:pointer;color:#fff;background:linear-gradient(135deg,#7865dd,#39a7d7);box-shadow:0 8px 28px rgba(0,0,0,.32),inset 0 0 0 1px rgba(255,255,255,.28);transition:transform .2s,filter .2s}
+.la-fab:hover{transform:translateY(-2px) scale(1.04);filter:brightness(1.08)}
+.la-panel{position:absolute;right:0;bottom:72px;width:min(370px,calc(100vw - 28px));height:min(510px,calc(100dvh - 112px));display:flex;flex-direction:column;overflow:hidden;border:1px solid color-mix(in srgb,var(--line,#888) 70%,transparent);border-radius:22px;background:color-mix(in srgb,var(--panel,#222) 94%,transparent);backdrop-filter:blur(24px);box-shadow:0 18px 58px rgba(0,0,0,.42);animation:laEnter .22s ease-out}
+.la-panel[hidden]{display:none}
+@keyframes laEnter{from{opacity:0;transform:translateY(10px) scale(.98)}}
+.la-head{display:flex;align-items:center;gap:10px;padding:13px 14px;background:linear-gradient(120deg,#6859bf,#277fa6);color:#fff;flex:none}
+.la-avatar{width:38px;height:38px;display:grid;place-items:center;border-radius:50%;background:rgba(255,255,255,.18);font-size:21px}
+.la-headcopy{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}.la-headcopy b{font-size:14px}.la-headcopy small{font-size:11px;opacity:.82}
+.la-close{width:34px;height:34px;border:0;border-radius:50%;background:rgba(255,255,255,.13);color:#fff;font-size:25px;line-height:1;cursor:pointer}
+.la-messages{display:flex;flex:1;min-height:0;flex-direction:column;gap:9px;overflow:auto;padding:14px;background:color-mix(in srgb,var(--bg,#17171d) 75%,transparent)}
+.la-msg{max-width:88%;padding:10px 12px;border-radius:15px;font-size:13.5px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.la-msg.bot,.la-msg.pending{align-self:flex-start;border-bottom-left-radius:5px;background:color-mix(in srgb,var(--card,#333) 88%,transparent);color:var(--ink,#fff)}
+.la-msg.user{align-self:flex-end;border-bottom-right-radius:5px;background:linear-gradient(135deg,#6358bf,#327fa9);color:#fff}
+.la-msg.pending{opacity:.7;font-style:italic}
+.la-form{display:flex;align-items:flex-end;gap:8px;padding:10px;border-top:1px solid var(--line,rgba(255,255,255,.1));background:var(--panel,#222);flex:none}
+.la-form textarea{flex:1;min-width:0;max-height:112px;resize:none;border:1px solid var(--line,rgba(255,255,255,.15));border-radius:14px;padding:10px 12px;outline:0;background:var(--card,#303039);color:var(--ink,#fff);font:inherit;font-size:13.5px;line-height:1.4}
+.la-form textarea:focus{border-color:var(--acc,#8a7bf0)}
+.la-form button{width:40px;height:40px;flex:none;border:0;border-radius:50%;background:var(--acc,#7868dc);color:#fff;font-size:20px;cursor:pointer}
+.la-form button:disabled{opacity:.45;cursor:wait}
+.la-note{margin:0;padding:0 12px 9px;background:var(--panel,#222);color:var(--mute,#aaa);font-size:10.5px;text-align:center}
+@media(max-width:600px){.luna-assistant{right:12px;bottom:12px}.la-fab{width:54px;height:54px}.la-panel{position:fixed;right:8px;bottom:76px;width:calc(100vw - 16px);height:min(70dvh,580px);border-radius:20px}}

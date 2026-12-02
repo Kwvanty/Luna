@@ -25,7 +25,8 @@ INSERT OR IGNORE INTO counter VALUES(1,0);
 CREATE TABLE IF NOT EXISTS accounts(
   uid TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT UNIQUE NOT NULL,
   auth_hash TEXT NOT NULL, auth_salt TEXT NOT NULL, sign_pub TEXT NOT NULL, vault TEXT NOT NULL,
-  created INTEGER NOT NULL, fails INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0);
+  created INTEGER NOT NULL, fails INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
+  telegram_id TEXT);
 CREATE TABLE IF NOT EXISTS codes(email TEXT NOT NULL, purpose TEXT NOT NULL, hash TEXT NOT NULL,
   expires INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(email,purpose));
 CREATE TABLE IF NOT EXISTS nonces(nonce TEXT PRIMARY KEY, t INTEGER NOT NULL);
@@ -48,7 +49,14 @@ def conn():
 
 
 def init():
-    conn().executescript(SCHEMA)
+    c = conn()
+    c.executescript(SCHEMA)
+    # Upgrade databases created before Telegram-only authentication.
+    columns = {row[1] for row in c.execute("PRAGMA table_info(accounts)").fetchall()}
+    if "telegram_id" not in columns:
+        c.execute("ALTER TABLE accounts ADD COLUMN telegram_id TEXT")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_telegram_id_uq "
+              "ON accounts(telegram_id) WHERE telegram_id IS NOT NULL")
 
 
 def now():

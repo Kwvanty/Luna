@@ -801,7 +801,7 @@ function openSecurity(){
     if(a==='pwok'){const er=t=>{sh.querySelector('#pE').textContent=t};const o=sh.querySelector('#oP').value,n1=sh.querySelector('#nP').value,n2=sh.querySelector('#nP2').value;
       if(n1.length<8||passScore(n1)<2)return er('Новый пароль слишком простой');if(n1!==n2)return er('Пароли не совпадают');
       let data;try{data=await openVault(o,PRIV.vault)}catch(x){return er('Текущий пароль неверный')}
-      try{if(S.mode==='fb')await fbAuth.currentUser.updatePassword(await authPass(meU().user,n1));const v=await sealVault(n1,data);if(S.mode==='srv')await srvCall('/api/auth/password',{vault:v,auth:await mailAuth(SRVS.email,n1)});else await U(privPath(),{vault:v});PRIV.vault=v;toast('Пароль изменён');view='main';sh._render()}catch(x){er('Не удалось сменить пароль: '+(x.message||''))}}
+      try{if(S.mode==='fb')await fbAuth.currentUser.updatePassword(await authPass(meU().user,n1));const v=await sealVault(n1,data);if(S.mode==='srv')await srvCall('/api/auth/password',{vault:v,auth:await accountAuth(SRVS.account,n1)});else await U(privPath(),{vault:v});PRIV.vault=v;toast('Пароль изменён');view='main';sh._render()}catch(x){er('Не удалось сменить пароль: '+(x.message||''))}}
     if(a==='delok'){const er=t=>{sh.querySelector('#dE').textContent=t};try{await openVault(sh.querySelector('#dP').value,PRIV.vault)}catch(x){return er('Неверный пароль')}
       try{for(const s2 of (S.stories||[]).filter(x=>x.by===S.me))await W(db.doc('stories/'+s2.id).delete());if(S.mode==='srv'){await srvCall('/api/auth/delete',{});toast('Аккаунт удалён');setTimeout(()=>location.reload(),800);return}if(meU().user)await W(db.doc('names/'+meU().user).delete()).catch(()=>{});await W(db.doc(privPath()).delete());await W(db.doc('users/'+S.me).delete());if(S.mode==='fb')await fbAuth.currentUser.delete().catch(()=>{});toast('Аккаунт удалён');setTimeout(()=>location.reload(),800)}catch(x){er('Не удалось удалить')}}
   };
@@ -811,10 +811,10 @@ async function fpEmoji(parts){
   const h=new Uint8Array(await CS.digest('SHA-256',te.encode(parts.sort().join('|'))));return Array.from(h.slice(0,8)).map(x=>E[x%E.length]).join(' ');
 }
 
-/* ================= свой сервер (Flask): подпись запросов, вход по почте ================= */
+/* ================= свой сервер (Flask): подпись запросов, вход через Telegram ================= */
 Object.assign(I,{mail:'M4 6.5h16v11H4zM4.5 7l7.5 6 7.5-6',video:'M3.5 7h11.5v10H3.5zM15 10.5l5.5-3v9l-5.5-3',play:'M8.5 5.5v13l10-6.5z'});
 const SRV=document.body&&document.body.dataset.api==='1';
-const SRVS={uid:null,key:null,email:null,skew:0};        /* ключ подписи живёт только в памяти */
+const SRVS={uid:null,key:null,account:null,skew:0};        /* ключ подписи живёт только в памяти */
 const ECS={name:'ECDSA',namedCurve:'P-256'};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function genSign(){const kp=await CS.generateKey(ECS,true,['sign','verify']);const pub=await CS.exportKey('jwk',kp.publicKey),priv=await CS.exportKey('jwk',kp.privateKey);return{pub:{kty:pub.kty,crv:pub.crv,x:pub.x,y:pub.y},priv}}
@@ -835,7 +835,7 @@ async function srvFetch(path,bodyBytes,extra={}){
 }
 const srvCall=(path,obj)=>srvFetch(path,te.encode(JSON.stringify(obj||{})));
 async function srvUpload(bytes,type,kind){if(!SRVS.key)throw new Error('locked');return srvFetch('/api/blob',bytes instanceof Uint8Array?bytes:new Uint8Array(bytes),{'Content-Type':'application/octet-stream','X-Blob-Type':type,'X-Blob-Kind':kind})}
-const mailAuth=(email,pass)=>pbkdfBits(pass,'luna-auth:'+email,150000).then(b=>b64(b));
+const accountAuth=(username,pass)=>pbkdfBits(pass,'luna-auth:'+username,150000).then(b=>b64(b));
 
 function ServerDB(){
   const L=new Set();let since=null,pv=0,peersCb=null,started=false;
@@ -870,56 +870,77 @@ function ServerDB(){
   return{db:{doc:D,collection:C},room};
 }
 
-/* ---------- экраны входа: почта → код → пароль ---------- */
-let srvFlow={tab:'login',email:'',step:1};
+/* ---------- экраны входа: Telegram → код → пароль ---------- */
+let srvFlow={tab:'login',telegramId:'',step:1};
 function srvScreen(){
-  const f=srvFlow,reg=f.tab==='reg';
-  if(f.step===1)lockScreen(`${lkHead(reg?'Создать аккаунт':'Вход в Луну',reg?'Аккаунт привязывается к вашей почте. Мы проверим, что она настоящая, и пришлём код.':'Введите почту — пришлём код для входа. Без кода и пароля в аккаунт не войти.')}
-<div class="seg lkseg"><button data-t="login" class="${reg?'':'on'}">Вход</button><button data-t="reg" class="${reg?'on':''}">Регистрация</button></div>
-<div class="lab">Почта</div><div class="grp"><input class="fld" id="sE" type="email" inputmode="email" maxlength="200" autocomplete="email" placeholder="you@example.com" value="${esc(f.email)}"></div>
-<p class="hint err" id="rE"></p><div class="btns"><button class="pbtn" data-a="code">${ic('mail')}Получить код</button></div>
-<p class="hint lkw">${ic('shield','tiny')} Все запросы к серверу подписываются вашим личным ключом. Сервер хранит только зашифрованные данные и не знает ни пароля, ни ключей.</p>`);
-  else if(reg)lockScreen(`${lkHead('Подтвердите почту',`Код отправлен на <b>${esc(f.email)}</b>. Он действует 10 минут.`)}
-<div class="lab">Код из письма</div><div class="grp"><input class="fld code" id="sC" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••"></div>
+  const f=srvFlow,reg=f.tab==='reg',botUser=(document.body.dataset.botUsername||'').replace(/^@/,''),botLink=botUser?'https://t.me/'+encodeURIComponent(botUser):'';
+  if(f.step===1){
+    if(reg)lockScreen(`${lkHead('Создать аккаунт','Для подтверждения нужен ваш Telegram. Откройте бота Луны, нажмите Start и отправьте /id.')}
+<div class="seg lkseg"><button data-t="login" class="">Вход</button><button data-t="reg" class="on">Регистрация</button></div>
+<div class="lab">Ваш Telegram ID</div><div class="grp"><input class="fld" id="sT" inputmode="numeric" maxlength="16" autocomplete="off" placeholder="Например, 123456789" value="${esc(f.telegramId)}"></div>
+<p class="hint">ID можно получить в боте командой /id. Вводите только цифры.</p>
+<p class="hint err" id="rE"></p><div class="btns"><button class="pbtn" data-a="code">${ic('send')}Получить код в Telegram</button></div>
+${botLink?`<p class="lksw"><a href="${esc(botLink)}" target="_blank" rel="noopener noreferrer">Открыть Telegram-бота</a></p>`:''}
+<p class="hint lkw">Код придёт в личный чат с ботом и действует 10 минут. Не пересылайте его другим.</p>`);
+    else lockScreen(`${lkHead('Вход в Луну','Введите Telegram ID. Бот покажет его командой /id. Код подтверждения придёт в этот Telegram.')}
+<div class="seg lkseg"><button data-t="login" class="on">Вход</button><button data-t="reg" class="">Регистрация</button></div>
+<div class="lab">Ваш Telegram ID</div><div class="grp"><input class="fld" id="sT" inputmode="numeric" maxlength="16" autocomplete="off" placeholder="Например, 123456789" value="${esc(f.telegramId)}"></div>
+<p class="hint">Получить ID можно у бота командой /id.</p>
+<p class="hint err" id="rE"></p><div class="btns"><button class="pbtn" data-a="code">${ic('send')}Получить код в Telegram</button></div>
+${botLink?`<p class="lksw"><a href="${esc(botLink)}" target="_blank" rel="noopener noreferrer">Открыть Telegram-бота</a></p>`:''}
+<p class="hint lkw">Если бот ещё не запускали, откройте его и нажмите Start. Коды отправляются только через Telegram.</p>`);
+  } else if(reg)lockScreen(`${lkHead('Подтвердите Telegram',`Код отправлен в Telegram для ID <b>${esc(f.telegramId)}</b>. Он действует 10 минут.`)}
+<div class="lab">Код из Telegram</div><div class="grp"><input class="fld code" id="sC" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••"></div>
 <div class="lab">Имя</div><div class="grp"><input class="fld" id="rN" maxlength="32" placeholder="Как вас будут видеть друзья" autocomplete="nickname"></div>
 <div class="lab">Имя пользователя</div><div class="grp sp2"><span class="atp">@</span><input class="fld" id="rU" maxlength="24" placeholder="латиницей, например kiyo_night" autocomplete="username"></div><p class="hint" id="uH">У каждого своё, занятое выбрать нельзя.</p>
 ${passFields('lP',true)}<p class="hint err" id="rE"></p>
-<div class="btns"><button class="pbtn" data-a="reg">Создать аккаунт</button></div><p class="lksw"><button data-a="back">Изменить почту</button> · <button data-a="resend">Прислать код ещё раз</button></p>`);
-  else lockScreen(`${lkHead('Вход',`Код отправлен на <b>${esc(f.email)}</b>, если аккаунт с этой почтой существует.`)}
-<div class="lab">Код из письма</div><div class="grp"><input class="fld code" id="sC" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••"></div>
+<div class="btns"><button class="pbtn" data-a="reg">Создать аккаунт</button></div><p class="lksw"><button data-a="back">Назад</button> · <button data-a="resend">Прислать новый код</button></p>`);
+  else lockScreen(`${lkHead('Вход',`Код отправлен в Telegram для ID <b>${esc(f.telegramId)}</b>, если аккаунт существует.`)}
+<div class="lab">Код из Telegram</div><div class="grp"><input class="fld code" id="sC" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••"></div>
 <div class="lab">Пароль</div><div class="grp pwd"><input class="fld" id="lP" type="password" autocomplete="current-password" placeholder="Ваш пароль"><button class="ib" data-a="eye" aria-label="Показать пароль">${ic('eye')}</button></div>
-<p class="hint err" id="rE"></p><div class="btns"><button class="pbtn" data-a="in">${ic('key')}Войти</button></div><p class="lksw"><button data-a="back">Изменить почту</button> · <button data-a="resend">Прислать код ещё раз</button></p>`);
+<p class="hint err" id="rE"></p><div class="btns"><button class="pbtn" data-a="in">${ic('key')}Войти</button></div><p class="lksw"><button data-a="back">Назад</button> · <button data-a="resend">Прислать новый код</button></p>`);
+
   if(f.step===2&&reg)bindPassMeter(lockEl);
   const er=t=>{const e=lockEl.querySelector('#rE');if(e)e.textContent=t};
   const un=lockEl.querySelector('#rU');if(un)un.addEventListener('input',()=>{clearTimeout(un._t);un._t=setTimeout(async()=>{const v=un.value.trim().toLowerCase().replace(/^@/,''),h=lockEl.querySelector('#uH');const bad=/^[a-z0-9_.]{3,24}$/.test(v)?'':'Только латиница, цифры, «_» и «.» — от 3 до 24 символов';
-    if(bad){h.textContent=bad;return}try{const j=await srvCall('/api/auth/check-name',{username:v});h.textContent=j.taken?'Это имя уже занято':'Имя свободно ✓'}catch(e){}},350)});
+    if(bad){h.textContent=bad;return}try{const j=await srvCall('/api/auth/check-name',{username:v,telegram_id:f.telegramId});h.textContent=j.taken?'Это имя уже занято':'Имя свободно ✓'}catch(e){}},350)});
   lockEl.onkeydown=e=>{if(e.key==='Enter')lockEl.querySelector('.pbtn')?.click()};
-  lockEl.onclick=async e=>{if(lockClick(e))return;const t=e.target.closest('[data-t]');if(t){f.tab=t.dataset.t;srvScreen();return}
+  lockEl.onclick=async e=>{if(lockClick(e))return;const t=e.target.closest('[data-t]');if(t){f.tab=t.dataset.t;f.step=1;srvScreen();return}
     const a=e.target.closest('[data-a]')?.dataset.a;if(!a)return;const b=e.target.closest('button');
-    const busy=(v,txt)=>{if(b.classList.contains('pbtn')){b.disabled=v;if(txt)b.innerHTML=txt}};
+    const busy=(v,txt)=>{if(b&&b.classList.contains('pbtn')){b.disabled=v;if(txt)b.innerHTML=txt}};
     if(a==='back'){f.step=1;srvScreen();return}
-    if(a==='code'||a==='resend'){const em=(lockEl.querySelector('#sE')?.value||f.email).trim().toLowerCase();if(!em)return er('Введите почту');busy(true,'Проверяем почту…');
-      try{await srvCall('/api/auth/start',{email:em,purpose:f.tab});f.email=em;f.step=2;srvScreen();if(a==='resend')toast('Новый код отправлен')}catch(x){busy(false,ic('mail')+'Получить код');er(x.message)}return}
-    const code=lockEl.querySelector('#sC').value.trim();if(!/^\d{6}$/.test(code))return er('Введите 6 цифр из письма');
-    if(a==='reg'){const n=lockEl.querySelector('#rN').value.trim(),u=lockEl.querySelector('#rU').value.trim().toLowerCase().replace(/^@/,''),p1=lockEl.querySelector('#lP').value,p2=lockEl.querySelector('#lP2').value;
+    if(a==='code'||a==='resend'){
+      const payload={purpose:f.tab};
+      if(reg){const id=(lockEl.querySelector('#sT')?.value||f.telegramId).trim();if(!/^[0-9]{5,16}$/.test(id))return er('Введите Telegram ID из команды /id');payload.telegram_id=id;f.telegramId=id}
+      else {const id=(lockEl.querySelector('#sT')?.value||f.telegramId).trim();if(!/^[0-9]{5,16}$/.test(id))return er('Введите Telegram ID из команды /id');payload.telegram_id=id;f.telegramId=id}
+      busy(true,'Отправляем в Telegram…');
+      try{await srvCall('/api/auth/start',payload);f.step=2;srvScreen();if(a==='resend')toast('Новый код отправлен в Telegram')}
+      catch(x){busy(false,ic('send')+'Получить код в Telegram');er(x.message)}return
+    }
+    const code=lockEl.querySelector('#sC')?.value.trim()||'';if(!/^\d{6}$/.test(code))return er('Введите 6 цифр из Telegram');
+    if(a==='reg'){
+      const n=lockEl.querySelector('#rN').value.trim(),u=lockEl.querySelector('#rU').value.trim().toLowerCase().replace(/^@/,''),p1=lockEl.querySelector('#lP').value,p2=lockEl.querySelector('#lP2').value;
       if(!n)return er('Введите имя');if(!/^[a-z0-9_.]{3,24}$/.test(u))return er('Имя пользователя: латиница, цифры, «_» и «.», от 3 до 24 символов');
       if(p1.length<8)return er('Пароль должен быть не короче 8 символов');if(passScore(p1)<2)return er('Слишком простой пароль: добавьте цифры, заглавные буквы или знаки');if(p1!==p2)return er('Пароли не совпадают');
       busy(true,'Создаём ключи…');
       try{const ks=await genKeys(),sg=await genSign();const data={privs:{[ks.kid]:ks.priv},cur:ks.kid,sign:sg.priv};
-        const vault=await sealVault(p1,data),auth=await mailAuth(f.email,p1);
-        const j=await srvCall('/api/auth/register',{email:f.email,code,username:u,name:n,auth,vault,pub:ks.pub,kid:ks.kid,sign_pub:sg.pub});
+        const vault=await sealVault(p1,data),auth=await accountAuth(f.telegramId,p1);
+        const j=await srvCall('/api/auth/register',{telegram_id:f.telegramId,code,username:u,name:n,auth,vault,pub:ks.pub,kid:ks.kid,sign_pub:sg.pub});
         await srvEnter(j.uid,data);toast(`${ic('shield')} Аккаунт создан и защищён`)}
-      catch(x){busy(false,'Создать аккаунт');er(x.message||'Не получилось')}return}
-    if(a==='in'){const p=lockEl.querySelector('#lP').value;if(!p)return er('Введите пароль');busy(true,'Проверяем…');
-      try{const j=await srvCall('/api/auth/login',{email:f.email,code,auth:await mailAuth(f.email,p)});
+      catch(x){busy(false,'Создать аккаунт');er(x.message||'Не получилось')}return
+    }
+    if(a==='in'){
+      const p=lockEl.querySelector('#lP').value;if(!p)return er('Введите пароль');busy(true,'Проверяем…');
+      try{const j=await srvCall('/api/auth/login',{telegram_id:f.telegramId,code,auth:await accountAuth(f.telegramId,p)});
         let data;try{data=await openVault(p,j.vault)}catch(x){throw{message:'Не удалось открыть ключи этим паролем'}}
         await srvEnter(j.uid,data)}
-      catch(x){busy(false,ic('key')+'Войти');er(x.message||'Не получилось');if(x.status===403){const c=lockEl.querySelector('#sC');if(c)c.value=''}}}
+      catch(x){busy(false,ic('key')+'Войти');er(x.message||'Не получилось');if(x.status===403){const c=lockEl.querySelector('#sC');if(c)c.value=''}}
+    }
   };
 }
 /* после входа: ключ подписи в память, подписки, разблокировка */
 async function srvEnter(uid,data){
-  S.me=uid;SRVS.email=srvFlow.email;await setSignKey(uid,data.sign);
+  S.me=uid;SRVS.account=srvFlow.telegramId;await setSignKey(uid,data.sign);
   if(subs.users)subs.users();
   await new Promise(ok=>{let done=false;subs.users=db.collection('users').onSnapshot(sn=>{const o={};sn.docs.forEach(d=>{o[d.id]=d.data()});S.users=o;readyUsers=true;if(!done){done=true;ok()}if(unlocked){claimStars();maint()}schedule()},()=>{if(!done){done=true;ok()}})});
   subs.own=db.doc('meta/owner').onSnapshot(s=>{S.ownerUid=s.exists?s.data().uid:null;S.owner=!!S.ownerUid&&S.ownerUid===S.me;schedule()},()=>{});
