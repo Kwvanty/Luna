@@ -665,6 +665,7 @@ function lockClick(e){
 async function finishUnlock(vaultData,pass){
   if(S.mode==='srv'&&vaultData.sign)await setSignKey(S.me,vaultData.sign);
   SEC.privs=vaultData.privs||{};SEC.cur=vaultData.cur;SEC.pass=null;unlocked=true;
+  if(S.mode==='srv')await setRememberedLocked(false);
   fails=0;localStorage.setItem('luna-fails','0');
   hideLock();startData();resetIdle();
 }
@@ -728,7 +729,7 @@ function unlockScreen(){
 <div class="btns"><button class="pbtn" data-a="un">${ic('key')}Разблокировать</button></div>
 <p class="lksw"><button data-a="forgot">Забыли пароль?</button>${S.mode==='fb'||S.mode==='srv'?` · <button data-a="out">Выйти</button>`:''}</p>`);
   lockEl.onclick=async e=>{if(lockClick(e))return;const a=e.target.closest('[data-a]')?.dataset.a;
-    if(a==='out'){if(S.mode==='fb')await fbAuth.signOut();location.reload();return}
+    if(a==='out'){if(S.mode==='fb')await fbAuth.signOut();if(S.mode==='srv')await forgetRememberedSession();location.reload();return}
     if(a==='forgot')return forgotScreen();
     if(a!=='un')return;const er=t=>{lockEl.querySelector('#rE').textContent=t};
     if(Date.now()<waitUntil)return er(`Слишком много попыток. Подождите ${Math.ceil((waitUntil-Date.now())/1000)} с`);
@@ -757,7 +758,7 @@ ${passFields('lP',true)}<p class="hint err" id="rE"></p>
     PRIV.vault=null;await finishUnlock({privs:{[ks.kid]:ks.priv},cur:ks.kid},p1);toast('Созданы новые ключи шифрования')};
 }
 function lockNow(){
-  if(!unlocked)return;unlocked=false;SEC.privs={};SEC.cur=null;if(S.mode==='srv')SRVS.key=null;KC.clear();MC.clear();
+  if(!unlocked)return;unlocked=false;SEC.privs={};SEC.cur=null;if(S.mode==='srv'){setRememberedLocked(true);SRVS.key=null;}KC.clear();MC.clear();
   Object.keys(subs).forEach(k=>{if(k!=='users'&&k!=='own'){try{subs[k]()}catch(e){}delete subs[k]}});
   closeSV();S.rooms={};S.msgs={};S.loaded={};S.pub={};S.gifts={};S.stories=[];S.rawSt=[];STC.clear();Object.keys(RAW).forEach(k=>delete RAW[k]);S.grants=[];S.transfers=[];Object.keys(RINFO).forEach(k=>delete RINFO[k]);decRoomInfo.d={};GMSG.clear();
   cur=null;closeAll();closeDrawer();app.classList.remove('open','inf');renderAll();unlockScreen();
@@ -775,7 +776,7 @@ function openSecurity(){
 <div class="lab">Безопасность</div><div class="grp">${row('key','Сменить пароль','','pw')}${row('clock','Автоблокировка','Попросить пароль после бездействия','al',(m=>m?m+' мин':'никогда')(+pv('lock',15)))}${row('logout','Заблокировать сейчас','','lk')}${row('hash','Мой ключ','Сверьте с другом в его профиле → «Шифрование»','fp')}</div>
 <div class="lab">Кто что видит</div><div class="grp">${tgl('eye','Показывать «в сети» и время визита','seen',st.seen!==false,'Если выключить, вы тоже не увидите это у других')}${tgl('checks','Отчёты о прочтении','read',st.read!==false,'Галочки «прочитано» у собеседников')}${tgl('pen','Показывать «печатает…»','typing',st.typing!==false)}${tgl('bell','Текст в уведомлениях','prev',st.prev!==false,'Иначе — просто «Новое сообщение»')}${row('users','Близкие друзья','Для историй только для своих','close',(pv('close',[])||[]).length+'')}</div>
 <div class="lab">Сервер</div><div class="grp">${row('cloud','Свой сервер (Firebase)','Чтобы общаться без аккаунта Claude','fb',S.mode==='fb'?'подключён':'')}</div>
-<div class="lab">Опасная зона</div><div class="grp">${S.mode==='fb'?row('logout','Выйти из аккаунта','','out'):''}${row('trash','Удалить аккаунт','Профиль, истории и ключи будут удалены','del')}</div>
+<div class="lab">Опасная зона</div><div class="grp">${S.mode==='fb'?row('logout','Выйти из аккаунта','','out'):S.mode==='srv'?row('logout','Забыть это устройство','Удалить сохранённый вход на этом устройстве','out'):''}${row('trash','Удалить аккаунт','Профиль, истории и ключи будут удалены','del')}</div>
 <p class="hint" style="padding:6px 22px 18px">Что видно серверу: кто с кем переписывается и когда, имена и фото профилей, подарки в профилях. Содержимое переписки и историй — нет.</p>`;
     else if(view==='pw'){sh.html=`<div class="mh"><button class="ib rp" data-a="back" aria-label="Назад">${ic('back')}</button><b>Смена пароля</b></div>
 <div class="lab">Текущий пароль</div><div class="grp pwd"><input class="fld" id="oP" type="password" autocomplete="current-password"><button class="ib" data-a="eye">${ic('eye')}</button></div>${passFields('nP',true)}<p class="hint err" id="pE"></p><div class="btns"><button class="pbtn" data-a="pwok">Сменить пароль</button></div>`;setTimeout(()=>bindPassMeter(sh,'nP'),0)}
@@ -797,7 +798,7 @@ function openSecurity(){
     if(['pw','al','fp','close','del'].includes(a)){view=a;sh._render();if(a==='fp')showFp();return}
     if(a==='lk'){closeModal();lockNow();return}
     if(a==='fb'){openFb();return}
-    if(a==='out'){if(S.mode==='fb')await fbAuth.signOut();location.reload();return}
+    if(a==='out'){if(S.mode==='fb')await fbAuth.signOut();if(S.mode==='srv')await forgetRememberedSession();location.reload();return}
     if(a==='pwok'){const er=t=>{sh.querySelector('#pE').textContent=t};const o=sh.querySelector('#oP').value,n1=sh.querySelector('#nP').value,n2=sh.querySelector('#nP2').value;
       if(n1.length<8||passScore(n1)<2)return er('Новый пароль слишком простой');if(n1!==n2)return er('Пароли не совпадают');
       let data;try{data=await openVault(o,PRIV.vault)}catch(x){return er('Текущий пароль неверный')}
@@ -816,6 +817,55 @@ Object.assign(I,{mail:'M4 6.5h16v11H4zM4.5 7l7.5 6 7.5-6',video:'M3.5 7h11.5v10H
 const SRV=document.body&&document.body.dataset.api==='1';
 const SRVS={uid:null,key:null,account:null,skew:0};        /* ключ подписи живёт только в памяти */
 const ECS={name:'ECDSA',namedCurve:'P-256'};
+const DEVICE_SESSION_DB='luna-device-session-v1';
+let deviceSessionDbPromise=null;
+function deviceSessionDb(){
+  if(!('indexedDB' in window))return Promise.reject(new Error('IndexedDB недоступен'));
+  if(!deviceSessionDbPromise)deviceSessionDbPromise=new Promise((resolve,reject)=>{
+    const req=indexedDB.open(DEVICE_SESSION_DB,1);
+    req.onupgradeneeded=()=>{const d=req.result;if(!d.objectStoreNames.contains('sessions'))d.createObjectStore('sessions',{keyPath:'id'});};
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error||new Error('Не удалось открыть локальное хранилище'));
+    req.onblocked=()=>reject(new Error('Локальное хранилище занято другой вкладкой'));
+  });
+  return deviceSessionDbPromise;
+}
+async function deviceSessionOp(mode,method,value){
+  const d=await deviceSessionDb();
+  return new Promise((resolve,reject)=>{
+    const tx=d.transaction('sessions',mode),store=tx.objectStore('sessions');
+    const req=method==='get'?store.get('current'):method==='delete'?store.delete('current'):store.put(value);
+    let result,failed=false;
+    req.onsuccess=()=>{result=req.result};
+    req.onerror=()=>{failed=true;reject(req.error||new Error('Ошибка локального хранилища'))};
+    tx.oncomplete=()=>{if(!failed)resolve(result)};
+    tx.onerror=()=>{failed=true;reject(tx.error||new Error('Ошибка транзакции локального хранилища'))};
+    tx.onabort=()=>{failed=true;reject(tx.error||new Error('Транзакция локального хранилища отменена'))};
+  });
+}
+async function readRememberedSession(){
+  const row=await deviceSessionOp('readonly','get');
+  if(!row||!row.deviceKey||!row.iv||!row.cipher)return null;
+  const raw=await CS.decrypt({name:'AES-GCM',iv:ub64(row.iv)},row.deviceKey,ub64(row.cipher));
+  const payload=JSON.parse(td.decode(raw));
+  if(payload.v!==1||!payload.uid||!payload.telegramId||!payload.data||!payload.data.sign)throw new Error('Повреждён сохранённый вход');
+  return payload;
+}
+async function writeRememberedSession(payload){
+  const previous=await deviceSessionOp('readonly','get').catch(()=>null);
+  const deviceKey=previous&&previous.uid===payload.uid&&previous.deviceKey
+    ?previous.deviceKey
+    :await CS.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const iv=rnd(12),plain=te.encode(JSON.stringify({v:1,...payload,savedAt:Date.now()}));
+  const cipher=await CS.encrypt({name:'AES-GCM',iv},deviceKey,plain);
+  await deviceSessionOp('readwrite','put',{id:'current',uid:payload.uid,deviceKey,iv:b64(iv),cipher:b64(cipher),updated:Date.now()});
+}
+async function setRememberedLocked(locked){
+  try{const payload=await readRememberedSession();if(payload){payload.locked=!!locked;await writeRememberedSession(payload);}}catch(e){console.warn('[LUNA DEVICE SESSION]',e);}
+}
+async function forgetRememberedSession(){
+  try{await deviceSessionOp('readwrite','delete');}catch(e){console.warn('[LUNA DEVICE SESSION]',e);}
+}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function genSign(){const kp=await CS.generateKey(ECS,true,['sign','verify']);const pub=await CS.exportKey('jwk',kp.publicKey),priv=await CS.exportKey('jwk',kp.privateKey);return{pub:{kty:pub.kty,crv:pub.crv,x:pub.x,y:pub.y},priv}}
 async function setSignKey(uid,jwk){SRVS.uid=uid;SRVS.key=jwk?await CS.importKey('jwk',jwk,ECS,false,['sign']):null}
@@ -870,68 +920,89 @@ function ServerDB(){
   return{db:{doc:D,collection:C},room};
 }
 
-/* ---------- экраны входа: Telegram → код → пароль ---------- */
-let srvFlow={tab:'login',telegramId:'',step:1};
+/* ---------- экраны входа: Telegram username → deep link → код → пароль ---------- */
+let srvFlow={tab:'login',telegramId:'',telegramUsername:'',linkToken:'',botUrl:'',step:1,remember:true,restoreError:''};
 function srvScreen(){
-  const f=srvFlow,reg=f.tab==='reg',botUser=(document.body.dataset.botUsername||'').replace(/^@/,''),botLink=botUser?'https://t.me/'+encodeURIComponent(botUser):'';
+  const f=srvFlow,reg=f.tab==='reg';
   if(f.step===1){
-    if(reg)lockScreen(`${lkHead('Создать аккаунт','Для подтверждения нужен ваш Telegram. Откройте бота Луны, нажмите Start и отправьте /id.')}
-<div class="seg lkseg"><button data-t="login" class="">Вход</button><button data-t="reg" class="on">Регистрация</button></div>
-<div class="lab">Ваш Telegram ID</div><div class="grp"><input class="fld" id="sT" inputmode="numeric" maxlength="16" autocomplete="off" placeholder="Например, 123456789" value="${esc(f.telegramId)}"></div>
-<p class="hint">ID можно получить в боте командой /id. Вводите только цифры.</p>
-<p class="hint err" id="rE"></p><div class="btns"><button class="pbtn" data-a="code">${ic('send')}Получить код в Telegram</button></div>
-${botLink?`<p class="lksw"><a href="${esc(botLink)}" target="_blank" rel="noopener noreferrer">Открыть Telegram-бота</a></p>`:''}
-<p class="hint lkw">Код придёт в личный чат с ботом и действует 10 минут. Не пересылайте его другим.</p>`);
-    else lockScreen(`${lkHead('Вход в Луну','Введите Telegram ID. Бот покажет его командой /id. Код подтверждения придёт в этот Telegram.')}
-<div class="seg lkseg"><button data-t="login" class="on">Вход</button><button data-t="reg" class="">Регистрация</button></div>
-<div class="lab">Ваш Telegram ID</div><div class="grp"><input class="fld" id="sT" inputmode="numeric" maxlength="16" autocomplete="off" placeholder="Например, 123456789" value="${esc(f.telegramId)}"></div>
-<p class="hint">Получить ID можно у бота командой /id.</p>
-<p class="hint err" id="rE"></p><div class="btns"><button class="pbtn" data-a="code">${ic('send')}Получить код в Telegram</button></div>
-${botLink?`<p class="lksw"><a href="${esc(botLink)}" target="_blank" rel="noopener noreferrer">Открыть Telegram-бота</a></p>`:''}
-<p class="hint lkw">Если бот ещё не запускали, откройте его и нажмите Start. Коды отправляются только через Telegram.</p>`);
-  } else if(reg)lockScreen(`${lkHead('Подтвердите Telegram',`Код отправлен в Telegram для ID <b>${esc(f.telegramId)}</b>. Он действует 10 минут.`)}
+    lockScreen(`${lkHead(reg?'Создать аккаунт':'Вход в Луну', 'Укажи свой Telegram username. Мы проверим его через личный чат с LunaBot — копировать числовой ID не нужно.')}
+<div class="seg lkseg"><button data-t="login" class="${reg?'':'on'}">Вход</button><button data-t="reg" class="${reg?'on':''}">Регистрация</button></div>
+<div class="lab">Твой Telegram username</div><div class="grp sp2"><span class="atp">@</span><input class="fld" id="sT" inputmode="text" maxlength="33" autocomplete="username" placeholder="например, backmounta" value="${esc(f.telegramUsername)}"></div>
+<p class="hint">Введи username из настроек Telegram. Он должен содержать от 5 до 32 символов: латинские буквы, цифры и _.</p>
+${f.restoreError?`<p class="hint err">${esc(f.restoreError)}</p>`:''}<p class="hint err" id="rE"></p><div class="btns"><button class="pbtn" data-a="code">${ic('send')}Продолжить в Telegram</button></div>
+<p class="hint lkw">После продолжения появится персональная ссылка на LunaBot. Открой её и нажми Start — бот проверит username и отправит код подтверждения.</p>`);
+  } else if(f.step===2){
+    lockScreen(`${lkHead('Подключение Telegram',`На сайте указан <b>@${esc(f.telegramUsername)}</b>. Теперь открой LunaBot и нажми Start.`)}
+<div class="btns"><a class="pbtn" href="${esc(f.botUrl)}" target="_blank" rel="noopener noreferrer">${ic('send')}Открыть Telegram-бота</a></div>
+<p class="hint">После нажатия Start бот проверит, что это именно твой Telegram-аккаунт, и пришлёт одноразовый код.</p>
+<p class="hint err" id="rE"></p>
+<div class="btns"><button class="pbtn" data-a="check-link">Проверить подтверждение</button></div>
+<p class="lksw"><button data-a="back">Изменить username</button></p>`);
+  } else if(reg)lockScreen(`${lkHead('Подтвердите Telegram',`Telegram <b>@${esc(f.telegramUsername)}</b> подтверждён. Введите код из чата с LunaBot. Он действует 10 минут.`)}
 <div class="lab">Код из Telegram</div><div class="grp"><input class="fld code" id="sC" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••"></div>
 <div class="lab">Имя</div><div class="grp"><input class="fld" id="rN" maxlength="32" placeholder="Как вас будут видеть друзья" autocomplete="nickname"></div>
 <div class="lab">Имя пользователя</div><div class="grp sp2"><span class="atp">@</span><input class="fld" id="rU" maxlength="24" placeholder="латиницей, например kiyo_night" autocomplete="username"></div><p class="hint" id="uH">У каждого своё, занятое выбрать нельзя.</p>
-${passFields('lP',true)}<p class="hint err" id="rE"></p>
+${passFields('lP',true)}
+<label class="hint" style="display:flex;align-items:center;gap:9px;margin:12px 0 4px"><input id="sRemember" type="checkbox" checked style="width:17px;height:17px;accent-color:var(--acc)"><span>Запомнить вход на этом устройстве</span></label><p class="hint" style="margin-top:0">На личном устройстве Luna будет открываться без повторного входа в Telegram. На общих устройствах отключите эту настройку.</p>
+<p class="hint err" id="rE"></p>
 <div class="btns"><button class="pbtn" data-a="reg">Создать аккаунт</button></div><p class="lksw"><button data-a="back">Назад</button> · <button data-a="resend">Прислать новый код</button></p>`);
-  else lockScreen(`${lkHead('Вход',`Код отправлен в Telegram для ID <b>${esc(f.telegramId)}</b>, если аккаунт существует.`)}
+  else lockScreen(`${lkHead('Вход',`Telegram <b>@${esc(f.telegramUsername)}</b> подтверждён. Введи код из бота и пароль от Luna.`)}
 <div class="lab">Код из Telegram</div><div class="grp"><input class="fld code" id="sC" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••"></div>
 <div class="lab">Пароль</div><div class="grp pwd"><input class="fld" id="lP" type="password" autocomplete="current-password" placeholder="Ваш пароль"><button class="ib" data-a="eye" aria-label="Показать пароль">${ic('eye')}</button></div>
+<label class="hint" style="display:flex;align-items:center;gap:9px;margin:12px 0 4px"><input id="sRemember" type="checkbox" checked style="width:17px;height:17px;accent-color:var(--acc)"><span>Запомнить вход на этом устройстве</span></label><p class="hint" style="margin-top:0">На личном устройстве Luna будет открываться без повторного входа в Telegram. На общих устройствах отключите эту настройку.</p>
 <p class="hint err" id="rE"></p><div class="btns"><button class="pbtn" data-a="in">${ic('key')}Войти</button></div><p class="lksw"><button data-a="back">Назад</button> · <button data-a="resend">Прислать новый код</button></p>`);
 
-  if(f.step===2&&reg)bindPassMeter(lockEl);
+  if(f.step===3&&reg)bindPassMeter(lockEl);
   const er=t=>{const e=lockEl.querySelector('#rE');if(e)e.textContent=t};
   const un=lockEl.querySelector('#rU');if(un)un.addEventListener('input',()=>{clearTimeout(un._t);un._t=setTimeout(async()=>{const v=un.value.trim().toLowerCase().replace(/^@/,''),h=lockEl.querySelector('#uH');const bad=/^[a-z0-9_.]{3,24}$/.test(v)?'':'Только латиница, цифры, «_» и «.» — от 3 до 24 символов';
-    if(bad){h.textContent=bad;return}try{const j=await srvCall('/api/auth/check-name',{username:v,telegram_id:f.telegramId});h.textContent=j.taken?'Это имя уже занято':'Имя свободно ✓'}catch(e){}},350)});
+    if(bad){h.textContent=bad;return}try{const j=await srvCall('/api/auth/check-name',{username:v,link_token:f.linkToken});h.textContent=j.taken?'Это имя уже занято':'Имя свободно ✓'}catch(e){}},350)});
   lockEl.onkeydown=e=>{if(e.key==='Enter')lockEl.querySelector('.pbtn')?.click()};
-  lockEl.onclick=async e=>{if(lockClick(e))return;const t=e.target.closest('[data-t]');if(t){f.tab=t.dataset.t;f.step=1;srvScreen();return}
+  lockEl.onclick=async e=>{if(lockClick(e))return;const t=e.target.closest('[data-t]');if(t){f.tab=t.dataset.t;f.step=1;f.linkToken='';f.botUrl='';srvScreen();return}
     const a=e.target.closest('[data-a]')?.dataset.a;if(!a)return;const b=e.target.closest('button');
     const busy=(v,txt)=>{if(b&&b.classList.contains('pbtn')){b.disabled=v;if(txt)b.innerHTML=txt}};
-    if(a==='back'){f.step=1;srvScreen();return}
-    if(a==='code'||a==='resend'){
-      const payload={purpose:f.tab};
-      if(reg){const id=(lockEl.querySelector('#sT')?.value||f.telegramId).trim();if(!/^[0-9]{5,16}$/.test(id))return er('Введите Telegram ID из команды /id');payload.telegram_id=id;f.telegramId=id}
-      else {const id=(lockEl.querySelector('#sT')?.value||f.telegramId).trim();if(!/^[0-9]{5,16}$/.test(id))return er('Введите Telegram ID из команды /id');payload.telegram_id=id;f.telegramId=id}
-      busy(true,'Отправляем в Telegram…');
-      try{await srvCall('/api/auth/start',payload);f.step=2;srvScreen();if(a==='resend')toast('Новый код отправлен в Telegram')}
-      catch(x){busy(false,ic('send')+'Получить код в Telegram');er(x.message)}return
+    if(a==='eye'){const p=lockEl.querySelector('#lP');if(p)p.type=p.type==='password'?'text':'password';return}
+    if(a==='back'){f.step=1;f.linkToken='';f.botUrl='';srvScreen();return}
+    if(a==='code'){
+      const username=(lockEl.querySelector('#sT')?.value||f.telegramUsername).trim().replace(/^@/,'');
+      if(!/^[A-Za-z0-9_]{5,32}$/.test(username))return er('Введите Telegram username: от 5 до 32 символов, латинские буквы, цифры и _.');
+      busy(true,'Создаём ссылку…');
+      try{const j=await srvCall('/api/auth/start',{purpose:f.tab,telegram_username:username});f.restoreError='';f.telegramUsername=j.username;f.linkToken=j.link_token;f.botUrl=j.bot_url;f.step=2;srvScreen()}
+      catch(x){busy(false,ic('send')+'Продолжить в Telegram');er(x.message)}return
+    }
+    if(a==='check-link'){
+      busy(true,'Проверяем…');
+      try{const j=await srvCall('/api/auth/link-status',{link_token:f.linkToken});
+        if(j.status==='verified'){f.telegramId=j.telegram_id;f.telegramUsername=j.telegram_username||f.telegramUsername;f.step=3;srvScreen();return}
+        if(j.status==='already_linked')return er('Этот Telegram уже привязан. Переключись на вкладку «Вход».');
+        if(j.status==='no_account')return er('Аккаунт не найден. Вернись и выбери «Регистрация».');
+        if(j.status==='processing')return er('Подтверждение обрабатывается. Проверь ещё раз через несколько секунд.');
+        er('Пока не подтверждено. Открой бота по ссылке выше и нажми Start.');
+      }catch(x){er(x.message||'Не удалось проверить привязку')}finally{busy(false,'Проверить подтверждение')}
+      return
+    }
+    if(a==='resend'){
+      busy(true,'Отправляем…');
+      try{await srvCall('/api/auth/resend',{link_token:f.linkToken});toast('Новый код отправлен в Telegram')}
+      catch(x){er(x.message||'Не удалось отправить код')}finally{busy(false,'Прислать новый код')}
+      return
     }
     const code=lockEl.querySelector('#sC')?.value.trim()||'';if(!/^\d{6}$/.test(code))return er('Введите 6 цифр из Telegram');
     if(a==='reg'){
+      srvFlow.remember=lockEl.querySelector('#sRemember')?.checked!==false;
       const n=lockEl.querySelector('#rN').value.trim(),u=lockEl.querySelector('#rU').value.trim().toLowerCase().replace(/^@/,''),p1=lockEl.querySelector('#lP').value,p2=lockEl.querySelector('#lP2').value;
       if(!n)return er('Введите имя');if(!/^[a-z0-9_.]{3,24}$/.test(u))return er('Имя пользователя: латиница, цифры, «_» и «.», от 3 до 24 символов');
       if(p1.length<8)return er('Пароль должен быть не короче 8 символов');if(passScore(p1)<2)return er('Слишком простой пароль: добавьте цифры, заглавные буквы или знаки');if(p1!==p2)return er('Пароли не совпадают');
       busy(true,'Создаём ключи…');
       try{const ks=await genKeys(),sg=await genSign();const data={privs:{[ks.kid]:ks.priv},cur:ks.kid,sign:sg.priv};
         const vault=await sealVault(p1,data),auth=await accountAuth(f.telegramId,p1);
-        const j=await srvCall('/api/auth/register',{telegram_id:f.telegramId,code,username:u,name:n,auth,vault,pub:ks.pub,kid:ks.kid,sign_pub:sg.pub});
+        const j=await srvCall('/api/auth/register',{link_token:f.linkToken,code,username:u,name:n,auth,vault,pub:ks.pub,kid:ks.kid,sign_pub:sg.pub});
         await srvEnter(j.uid,data);toast(`${ic('shield')} Аккаунт создан и защищён`)}
       catch(x){busy(false,'Создать аккаунт');er(x.message||'Не получилось')}return
     }
     if(a==='in'){
+      srvFlow.remember=lockEl.querySelector('#sRemember')?.checked!==false;
       const p=lockEl.querySelector('#lP').value;if(!p)return er('Введите пароль');busy(true,'Проверяем…');
-      try{const j=await srvCall('/api/auth/login',{telegram_id:f.telegramId,code,auth:await accountAuth(f.telegramId,p)});
+      try{const j=await srvCall('/api/auth/login',{link_token:f.linkToken,code,auth:await accountAuth(f.telegramId,p)});
         let data;try{data=await openVault(p,j.vault)}catch(x){throw{message:'Не удалось открыть ключи этим паролем'}}
         await srvEnter(j.uid,data)}
       catch(x){busy(false,ic('key')+'Войти');er(x.message||'Не получилось');if(x.status===403){const c=lockEl.querySelector('#sC');if(c)c.value=''}}
@@ -939,12 +1010,21 @@ ${passFields('lP',true)}<p class="hint err" id="rE"></p>
   };
 }
 /* после входа: ключ подписи в память, подписки, разблокировка */
-async function srvEnter(uid,data){
-  S.me=uid;SRVS.account=srvFlow.telegramId;await setSignKey(uid,data.sign);
+async function srvEnter(uid,data,options={}){
+  S.me=uid;
+  if(options.telegramId)srvFlow.telegramId=options.telegramId;
+  SRVS.account=srvFlow.telegramId;await setSignKey(uid,data.sign);
   if(subs.users)subs.users();
   await new Promise(ok=>{let done=false;subs.users=db.collection('users').onSnapshot(sn=>{const o={};sn.docs.forEach(d=>{o[d.id]=d.data()});S.users=o;readyUsers=true;if(!done){done=true;ok()}if(unlocked){claimStars();maint()}schedule()},()=>{if(!done){done=true;ok()}})});
   subs.own=db.doc('meta/owner').onSnapshot(s=>{S.ownerUid=s.exists?s.data().uid:null;S.owner=!!S.ownerUid&&S.ownerUid===S.me;schedule()},()=>{});
   PRIV=(await db.doc(privPath()).get()).data()||{};
+  if(options.restored&&options.locked){unlocked=false;SEC.privs={};SEC.cur=null;unlockScreen();return;}
+  if(!options.restored){
+    if(srvFlow.remember){
+      try{await writeRememberedSession({uid,telegramId:srvFlow.telegramId,data,locked:false});}
+      catch(e){console.warn('[LUNA DEVICE SESSION]',e);toast('Не удалось сохранить вход на этом устройстве. Проверьте настройки браузера.');}
+    }else await forgetRememberedSession();
+  }
   await finishUnlock(data);
 }
 
@@ -1873,7 +1953,25 @@ ${c0?`<div class="btns"><button class="pbtn" data-a="link">${ic('link')}Скоп
 let fbAuth=null;
 async function boot(){
   applyTheme();renderAll();
-  if(SRV){const r=ServerDB();db=r.db;room=r.room;S.mode='srv';srvScreen();return}
+  if(SRV){
+    const r=ServerDB();db=r.db;room=r.room;S.mode='srv';
+    try{
+      const remembered=await readRememberedSession();
+      if(remembered){
+        srvFlow.telegramId=remembered.telegramId;srvFlow.remember=true;
+        try{await srvEnter(remembered.uid,remembered.data,{restored:true,locked:!!remembered.locked,telegramId:remembered.telegramId});return;}
+        catch(e){
+          console.warn('[LUNA DEVICE SESSION] Could not restore the saved account:',e);
+          if([401,403,404].includes(e.status)){await forgetRememberedSession();srvFlow.restoreError='Сохранённый вход больше не действителен. Проверьте, что база данных сервера не была сброшена, затем войдите заново.';}
+          else{srvFlow.restoreError='Не удалось связаться с сервером для восстановления входа. Сохранённый вход оставлен — обновите страницу чуть позже.';srvScreen();return;}
+        }
+      }
+    }catch(e){
+      console.warn('[LUNA DEVICE SESSION] Remembered login is unavailable:',e);
+      await forgetRememberedSession();
+    }
+    srvScreen();return;
+  }
   const cl=window.claude;
   const use=n=>cl&&cl.use?Promise.race([cl.use(n),new Promise(r=>setTimeout(()=>r(null),10000))]).catch(()=>null):Promise.resolve(null);
   const fbc=!cl&&getFbCfg();

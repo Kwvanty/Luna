@@ -49,10 +49,17 @@ def setting(name, default=""):
     return os.environ.get(name, _BOT.get(name, default)).strip()
 
 
-DATA_DIR = Path(os.environ.get("LUNA_DATA", BASE / "data"))
+# Render's filesystem is ephemeral except for an attached Persistent Disk.
+# Use /var/data by default on Render so mounting a disk there is sufficient.
+_DEFAULT_DATA_DIR = Path("/var/data") if os.environ.get("RENDER") else BASE / "data"
+DATA_DIR = Path(os.environ.get("LUNA_DATA") or _DEFAULT_DATA_DIR)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-(DATA_DIR / "blobs").mkdir(exist_ok=True)
+(DATA_DIR / "blobs").mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "luna.sqlite3"
+if os.environ.get("RENDER"):
+    print(f"[LUNA STORAGE] Data directory: {DATA_DIR}", flush=True)
+    if not os.environ.get("LUNA_DATA"):
+        print("[LUNA STORAGE] Expected Render Persistent Disk mount: /var/data. Attach a disk at this exact path to preserve the database, server secret, and uploaded files across restarts.", flush=True)
 
 
 def _secret():
@@ -74,13 +81,14 @@ PORT = int(os.environ.get("LUNA_PORT", "5000"))
 TRUST_PROXY = os.environ.get("LUNA_TRUST_PROXY", "0") == "1"
 
 ADMIN_USERNAME = os.environ.get("LUNA_ADMIN_USERNAME", "backmounta").lower()
-ADMIN_TELEGRAM_ID = setting("ADMIN_TELEGRAM_ID")
+ADMIN_TELEGRAM_USERNAME = setting("ADMIN_TELEGRAM_USERNAME").lstrip("@").casefold()
 BOT_TOKEN = setting("BOT_TOKEN") or setting("TELEGRAM_BOT_TOKEN")
-BOT_USERNAME = setting("BOT_USERNAME").lstrip("@")
+BOT_USERNAME = setting("BOT_USERNAME").lstrip("@").strip()
 BOT_PUBLIC_URL = setting("PUBLIC_URL").rstrip("/")
 BOT_WEBHOOK_SECRET = setting("WEBHOOK_SECRET")
 BOT_ENABLED = bool(BOT_TOKEN)
 BOT_CODE_TTL = max(120, min(1800, int(setting("CODE_TTL_SECONDS", "600") or "600")))
+BOT_LINK_TTL = max(300, min(3600, int(setting("LINK_TTL_SECONDS", "900") or "900")))
 
 BOT_NAME = setting("BOT_NAME", "Луна") or "Луна"
 BOT_WIDGET_ENABLED = setting("BOT_WIDGET_ENABLED", "1") != "0"

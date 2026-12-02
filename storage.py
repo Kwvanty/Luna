@@ -29,6 +29,11 @@ CREATE TABLE IF NOT EXISTS accounts(
   telegram_id TEXT);
 CREATE TABLE IF NOT EXISTS codes(email TEXT NOT NULL, purpose TEXT NOT NULL, hash TEXT NOT NULL,
   expires INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(email,purpose));
+CREATE TABLE IF NOT EXISTS telegram_links(
+  token_hash TEXT PRIMARY KEY, expected_username TEXT NOT NULL, purpose TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', telegram_id TEXT, actual_username TEXT,
+  created INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS telegram_links_expiry ON telegram_links(expires);
 CREATE TABLE IF NOT EXISTS nonces(nonce TEXT PRIMARY KEY, t INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS hits(key TEXT NOT NULL, t INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS hits_key ON hits(key,t);
@@ -57,6 +62,8 @@ def init():
         c.execute("ALTER TABLE accounts ADD COLUMN telegram_id TEXT")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_telegram_id_uq "
               "ON accounts(telegram_id) WHERE telegram_id IS NOT NULL")
+    # The table is also created by SCHEMA on upgraded installations.
+    c.execute("CREATE INDEX IF NOT EXISTS telegram_links_expiry ON telegram_links(expires)")
 
 
 def now():
@@ -164,6 +171,7 @@ def housekeeping():
     c.execute("DELETE FROM nonces WHERE t<?", (t - 600,))
     c.execute("DELETE FROM hits WHERE t<?", (t - 3600,))
     c.execute("DELETE FROM codes WHERE expires<?", (t,))
+    c.execute("DELETE FROM telegram_links WHERE expires<? OR created<?", (t, t - 86400))
     c.execute("DELETE FROM bans WHERE until<?", (t,))
     c.execute("DELETE FROM tomb WHERE seq < (SELECT seq FROM counter)-100000")
     old = c.execute("SELECT id FROM blobs WHERE kind='story' AND created<?", (t - 72 * 3600,)).fetchall()

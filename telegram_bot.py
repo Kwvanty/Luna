@@ -57,7 +57,9 @@ def send_code(chat_id, code, purpose):
 
 def setup_webhook():
     """Register webhook on app startup when a public URL is configured."""
-    if not (config.BOT_TOKEN and config.BOT_PUBLIC_URL and config.BOT_WEBHOOK_SECRET):
+    if not (config.BOT_TOKEN and config.BOT_USERNAME and config.BOT_PUBLIC_URL and config.BOT_WEBHOOK_SECRET):
+        missing = [name for name, value in (("BOT_TOKEN", config.BOT_TOKEN), ("BOT_USERNAME", config.BOT_USERNAME), ("PUBLIC_URL", config.BOT_PUBLIC_URL), ("WEBHOOK_SECRET", config.BOT_WEBHOOK_SECRET)) if not value]
+        print("[LUNA BOT] Missing settings: " + ", ".join(missing), flush=True)
         return False
     if not all(ch.isalnum() or ch in "_-" for ch in config.BOT_WEBHOOK_SECRET):
         print("[LUNA BOT] WEBHOOK_SECRET must contain only letters, digits, _ and -", flush=True)
@@ -77,27 +79,40 @@ def setup_webhook():
         return False
 
 
-def handle_update(update, assistant):
+def handle_update(update, assistant, link_handler=None):
     message = update.get("message") or {}
     chat = message.get("chat") or {}
+    sender = message.get("from") or {}
     chat_id = chat.get("id")
     text = str(message.get("text") or "").strip()
     if not chat_id or chat.get("type") != "private" or not text:
         return
 
     command = text.split()[0].split("@")[0].lower()
-    if command in ("/start", "/id"):
+    parts = text.split(maxsplit=1)
+    args = parts[1].strip() if len(parts) > 1 else ""
+    if command == "/start":
+        if args.startswith("link_"):
+            token = args[5:].strip()
+            if not token or not link_handler:
+                send_message(chat_id, "Не удалось обработать ссылку. Вернитесь на сайт Luna и запросите новую.")
+                return
+            reply = link_handler(token, sender)
+            send_message(chat_id, reply)
+            return
         send_message(
             chat_id,
-            "🌙 Привет! Я бот Луны.\n\n"
-            f"Твой Telegram ID: {chat_id}\n\n"
-            "Чтобы зарегистрироваться в мессенджере, скопируй этот ID и вставь его на странице регистрации. "
-            "Коды подтверждения будут приходить сюда.\n\n"
-            "Команды: /id — показать ID, /help — помощь."
+            "🌙 Привет! Я LunaBot.\n\n"
+            "Чтобы подключить Telegram к аккаунту Luna, введи свой @username на сайте и нажми «Открыть Telegram-бота». "
+            "Затем нажми Start по появившейся ссылке — код подтверждения придёт сюда.\n\n"
+            "Команды:\n/id — показать технический Telegram ID;\n/help — помощь."
         )
         return
+    if command == "/id":
+        send_message(chat_id, f"Твой технический Telegram ID: {chat_id}. Для обычной регистрации и входа копировать его больше не нужно — на сайте укажи @username.")
+        return
     if command == "/help":
-        send_message(chat_id, "Я помогу с регистрацией, входом и функциями Луны. Напиши вопрос обычным сообщением.\nНе отправляй мне пароли или коды подтверждения.")
+        send_message(chat_id, "Я помогаю подключить Telegram к Luna и отправляю коды подтверждения. На сайте введи @username, открой ссылку на бота и нажми Start. Никому не сообщай коды и пароли.")
         return
     if text.startswith("/"):
         send_message(chat_id, "Не знаю такой команды. Напиши /help, чтобы увидеть доступные команды.")
