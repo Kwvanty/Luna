@@ -42,10 +42,10 @@
     send.disabled = true;
     const pending = addMessage('Подбираю ответ…', 'pending');
     try {
-      const response = await fetch('/api/bot/ask', {
+      const response = await fetch(window.lunaApiUrl('/api/bot/ask'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+        credentials: 'omit',
         cache: 'no-store',
         referrerPolicy: 'no-referrer',
         body: JSON.stringify({ message: text, history: previous })

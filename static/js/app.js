@@ -972,20 +972,24 @@ async function genSign(){const kp=await CS.generateKey(ECS,true,['sign','verify'
 async function setSignKey(uid,jwk){SRVS.uid=uid;SRVS.key=jwk?await CS.importKey('jwk',jwk,ECS,false,['sign']):null}
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
 /* виртуальная подпись: МЕТОД · путь · время · одноразовое число · хэш тела */
+function lunaApiUrl(path){
+  if(typeof window.lunaApiUrl!=='function')throw new Error('Не настроен адрес LunaHost. Откройте config.js сайта.');
+  return window.lunaApiUrl(path);
+}
 async function srvFetch(path,bodyBytes,extra={}){
   const h={'Content-Type':'application/json',...extra};
   if(SRVS.key){const ts=String(Date.now()+SRVS.skew),nonce=b64(rnd(16)).replace(/[^A-Za-z0-9]/g,'');
     const msg=`POST\n${path}\n${ts}\n${nonce}\n${hex(await CS.digest('SHA-256',bodyBytes))}`;
     const sig=await CS.sign({name:'ECDSA',hash:'SHA-256'},SRVS.key,te.encode(msg));
     Object.assign(h,{'X-Luna-Uid':SRVS.uid,'X-Luna-Ts':ts,'X-Luna-Nonce':nonce,'X-Luna-Sig':b64(sig)})}
-  const r=await fetch(path,{method:'POST',headers:h,body:bodyBytes,credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer'});
+  const r=await fetch(lunaApiUrl(path),{method:'POST',headers:h,body:bodyBytes,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
   const st=+r.headers.get('X-Luna-Time');if(st)SRVS.skew=Math.round(st-Date.now());
   let j={};try{j=await r.json()}catch(e){}
   if(!r.ok)throw{code:r.status===403?'denied':r.status===429?'resource_exhausted':r.status===401?'unsigned':'unavailable',status:r.status,message:j.error||('Ошибка '+r.status)};
   return j;
 }
 const srvCall=(path,obj)=>srvFetch(path,te.encode(JSON.stringify(obj||{})));
-async function srvUpload(bytes,type,kind){if(!SRVS.key)throw new Error('locked');return srvFetch('/api/blob',bytes instanceof Uint8Array?bytes:new Uint8Array(bytes),{'Content-Type':'application/octet-stream','X-Blob-Type':type,'X-Blob-Kind':kind})}
+async function srvUpload(bytes,type,kind){if(!SRVS.key)throw new Error('locked');const j=await srvFetch('/api/blob',bytes instanceof Uint8Array?bytes:new Uint8Array(bytes),{'Content-Type':'application/octet-stream','X-Blob-Type':type,'X-Blob-Kind':kind});return{...j,url:lunaApiUrl(j.url)}}
 const accountAuth=(username,pass)=>pbkdfBits(pass,'luna-auth:'+username,150000).then(b=>b64(b));
 
 function ServerDB(){
@@ -1191,7 +1195,11 @@ async function srvEnter(uid,data,options={}){
 
 /* ================= видео: баннер и истории ================= */
 const VTYPES=['video/mp4','video/webm','video/quicktime'];
-const safeVid=u=>typeof u==='string'&&(/^\/blob\/[A-Za-z0-9_-]{20,64}$/.test(u)||/^data:video\/(mp4|webm|quicktime);base64,[A-Za-z0-9+/=]+$/.test(u));
+const safeVid=u=>{
+  if(typeof u!=='string')return false;
+  if(/^\/blob\/[A-Za-z0-9_-]{20,64}$/.test(u)||/^data:video\/(mp4|webm|quicktime);base64,[A-Za-z0-9+/=]+$/.test(u))return true;
+  try{const parsed=new URL(u),api=new URL(window.LUNA_API_BASE);return parsed.origin===api.origin&&/^\/blob\/[A-Za-z0-9_-]{20,64}$/.test(parsed.pathname)}catch(e){return false}
+};
 const fileData=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>no(r.error);r.readAsDataURL(f)});
 let vIn=null;
 function pickVideo(maxMB,maxSec,cb){
@@ -1220,7 +1228,7 @@ async function openStoryVideo(x){
   const v=x.vid;if(!v)return null;if(v.d)return safeVid(v.d)?v.d:null;
   if(VURL.has(x.id))return VURL.get(x.id);
   const p=(async()=>{const raw=await storyRawKey(x._raw);const k=await CS.importKey('raw',raw,'AES-GCM',false,['decrypt']);
-    const r=await fetch('/blob/'+encodeURIComponent(v.b),{cache:'force-cache',referrerPolicy:'no-referrer'});if(!r.ok)throw new Error('нет файла');
+    const r=await fetch(lunaApiUrl('/blob/'+encodeURIComponent(v.b)),{cache:'force-cache',credentials:'omit',referrerPolicy:'no-referrer'});if(!r.ok)throw new Error('нет файла');
     const pt=await CS.decrypt({name:'AES-GCM',iv:ub64(v.iv),additionalData:te.encode('vid')},k,await r.arrayBuffer());
     return URL.createObjectURL(new Blob([pt],{type:VTYPES.includes(v.t)?v.t:'video/mp4'}))})();
   VURL.set(x.id,p);p.catch(()=>VURL.delete(x.id));return p;
@@ -1335,7 +1343,7 @@ function hero(p,{h,d,btns=''}={}){
   const cx=d?62:200,cy=d?140:h?100:150,gx=d?'18%':'50%',gy=d?'58%':h?'42%':'50%';
   const wg=p.wear&&S.gifts[p.wear];let badge='';
   if(wg&&wg.u&&wg.to===p.uid){const B=BACKS[wg.u.b];st=`background:radial-gradient(circle at ${gx} ${gy},${B.c},${B.e} 92%)`;inner=patt(wg.u.s,cx,cy,B.p,{op:.55,cl:d?52:h?64:84});badge=`<span class="wb">${gSvg(wg)}</span>`}
-  else if(bn.vid&&safeVid(bn.vid)){inner=`<video class="bimg" src="${esc(bn.vid)}" autoplay muted loop playsinline preload="auto" aria-hidden="true"></video>`;cls+=' img vid';st='background:#111'}
+  else if(bn.vid&&safeVid(bn.vid)){const bannerVideoUrl=bn.vid.startsWith('/blob/')?lunaApiUrl(bn.vid):bn.vid;inner=`<video class="bimg" src="${esc(bannerVideoUrl)}" autoplay muted loop playsinline preload="auto" aria-hidden="true"></video>`;cls+=' img vid';st='background:#111'}
   else if(bn.img){inner=`<img class="bimg" src="${esc(bn.img)}" alt="">`;cls+=' img';st='background:#222'}
   else{const B=BANNERS[(bn.i||0)%BANNERS.length];st=`background:radial-gradient(circle at ${gx} ${gy},${B.a},${B.b} 90%)`;inner=patt(B.s,cx,cy,'#000',{op:.3,cl:d?52:h?64:84})}
   return `<div class="${cls}" style="${st}">${inner}${btns}${p.avHTML}<h2>${esc(p.name)}${badge}</h2><p>${esc(p.sub)}</p></div>`;
